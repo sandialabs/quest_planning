@@ -130,10 +130,14 @@ class PowerSystemDataPage(QWidget, Ui_power_system_data):
         Two sequential background threads are used so the main window stays
         responsive during long data loads.
         """
+        self.data_handler.set_data_ls_index(None)
+        dir_select = self._resolve_data_directory(self.file_combo_box.currentText())
+        if dir_select is None:
+            return
+
         self.splash_screen = LoadingSplashScreen(self, title="Loading Data")
         self.splash_screen.show_message("Loading data, please wait...")
 
-        dir_select = self.file_combo_box.currentText()
         self.data_handler.data_dir = dir_select
 
         # Snapshot system name here (main thread) so the background worker
@@ -149,6 +153,44 @@ class PowerSystemDataPage(QWidget, Ui_power_system_data):
         self.read_plot_data.task_failed.connect(self._on_load_failed)
 
         self.read_data.start()
+
+    def _resolve_data_directory(self, selected_dir):
+        """Accept a dataset directory or its parent, without requiring optional CSVs."""
+        if not selected_dir or not os.path.isdir(selected_dir):
+            QMessageBox.warning(self, "Invalid Data Folder", "Please select a valid data folder.")
+            return None
+
+        optional_files = self.data_handler.optional_data_files
+        required_files = [
+            f"{name}.csv" for name in self.data_handler.data_ls
+            if name not in optional_files
+        ]
+
+        def is_dataset_folder(folder):
+            return all(os.path.isfile(os.path.join(folder, name)) for name in required_files)
+
+        selected_dir = os.path.normpath(selected_dir)
+        if is_dataset_folder(selected_dir):
+            return selected_dir
+
+        matches = [
+            os.path.join(selected_dir, child)
+            for child in os.listdir(selected_dir)
+            if os.path.isdir(os.path.join(selected_dir, child))
+            and is_dataset_folder(os.path.join(selected_dir, child))
+        ]
+        if len(matches) == 1:
+            return matches[0]
+
+        if matches:
+            message = "Multiple datasets were found. Please select the specific dataset folder."
+        else:
+            message = (
+                "The selected folder does not contain the required CSV files. "
+                "Select the dataset folder itself, one level below its parent."
+            )
+        QMessageBox.warning(self, "Invalid Data Folder", message)
+        return None
 
     # ------------------------------------------------------------------
     # Background-thread worker  (NO Qt widget calls allowed here)

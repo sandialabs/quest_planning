@@ -19,6 +19,7 @@ from quest_planning.explan.explan_results_viewer import ExplanResultsViewer
 
 
 class ExplanDataHandler():
+    optional_data_files = frozenset({'cap_cred', 'prm'})
 
     def __init__(self):
         self.block_selection = None
@@ -1088,8 +1089,12 @@ class ExplanDataHandler():
         Load all data from csv files for input into the model.
         """
         print("Import data from Excel")
-        #Load csv data
-        self.load_data = {self.index(key): pd.read_csv(self.data_dir + f"/{key}.csv") for key in self.data_ls}
+        self.load_data = {}
+        for key in self.data_ls:
+            file_path = os.path.join(self.data_dir, f"{key}.csv")
+            if key in self.optional_data_files and not os.path.isfile(file_path):
+                continue
+            self.load_data[self.index(key)] = pd.read_csv(file_path)
        
         #Set scalars and index        
         self.scalars = self.load_data[self.index('scalars')].set_index('Scalar')
@@ -3243,5 +3248,4 @@ class ExplanDataHandler():
         fuel_df_dict = fuel_df_us.to_dict()[0]
         #fuel_df_dict = self.round_params(fuel_df_dict)
         return fuel_df_dict
-
 
