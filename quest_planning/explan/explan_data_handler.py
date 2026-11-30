@@ -3283,14 +3283,15 @@ class ExplanDataHandler():
 
         '''
 
-        if self.es_cost == 'Base':
+        if self.es_cost in ('Base', 'Mid'):
             capex_es_df = self.load_data[self.index('capex_es')]
         elif self.es_cost == 'Low':
             capex_es_df = self.load_data[self.index('capex_l_es')]
         elif self.es_cost == 'High':
             capex_es_df = self.load_data[self.index('capex_h_es')]
         else:
-            print('Invalid cost trajectory')
+            raise ValueError(f"Invalid es_cost value '{self.es_cost}'. "
+                             f"Accepted values: 'Base', 'Mid', 'Low', 'High'.")
             
         capex_es_df = capex_es_df[capex_es_df['Cost'] == 'Power']
         capex_es_df = capex_es_df.drop(['Cost'], axis=1)
@@ -3330,7 +3331,15 @@ class ExplanDataHandler():
         capex_es_energy_df_dict : Dictionary of capex data with correct indices
 
         '''
-        capex_es_df = self.load_data[self.index('capex_es')]
+        if self.es_cost in ('Base', 'Mid'):
+            capex_es_df = self.load_data[self.index('capex_es')]
+        elif self.es_cost == 'Low':
+            capex_es_df = self.load_data[self.index('capex_l_es')]
+        elif self.es_cost == 'High':
+            capex_es_df = self.load_data[self.index('capex_h_es')]
+        else:
+            raise ValueError(f"Invalid es_cost value '{self.es_cost}'. "
+                             f"Accepted values: 'Base', 'Mid', 'Low', 'High'.")
         capex_es_df = capex_es_df[capex_es_df['Cost'] == 'Energy']
         capex_es_df = capex_es_df.drop(['Cost'], axis=1)
         years = self.years
