@@ -164,6 +164,7 @@ class Explan:
         self.results = ExplanResultsViewer(self.data_handler)
         self.results.stacked_bar_by_bus_option = self.config['stacked_bar_by_bus']
         self.results.policy_plot_option = self.config['policy_plot_option']
+        self.results.generate_plots = self.config.get('generate_plots', True)
         self.results.process_results(
             self.var_dict, self.par_dict, self.timestamp, self.optimizer.report,
             results_dir=self.config.get('results_dir', None)

@@ -672,8 +672,9 @@ class ExplanResultsViewer():
         self.create_results_folder(filepath=results_dir)
 
         self.create_lookup_info()
-        self.plot_results()
-        self.create_map()
+        if getattr(self, 'generate_plots', True):
+            self.plot_results()
+            self.create_map()
         self.export_results()
 
     def plot_results(self):
