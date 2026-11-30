@@ -706,8 +706,38 @@ class ExplanOptimizer(Optimizer):
             int)
         rte_eff = rte_eff.to_dict()['RTE']
         model.rte_eff = pm.Param(
-            model.G, initialize=rte_eff)
+            model.G, initialize=rte_eff, mutable=True)
         par_index_labels['rte_eff'] = ['g']
+
+        # Apply per-technology RTE overrides from YAML rte_override parameter.
+        # Used by E3 RTE sweep to vary REF_X_Cand efficiency across runs without
+        # modifying storage.csv.  The override patches model.rte_eff[g] for every
+        # gen_num belonging to the named technology, using the Tech column of GEN
+        # (the same DataFrame already loaded above).  mutable=True on model.rte_eff
+        # enables set_value() after Param construction.
+        if self.data_handler.rte_override:
+            # Build gen_num → Tech lookup from the GEN DataFrame (already loaded
+            # above as _gen, indexed by Gen_num with index cast to int).
+            _gen_num_to_tech = _gen['Tech'].to_dict()
+            for _item in self.data_handler.rte_override:
+                _tech_name = _item['tech']
+                _new_rte   = float(_item['rte'])
+                _override_gens = [
+                    g for g in model.G
+                    if _gen_num_to_tech.get(g) == _tech_name
+                ]
+                if not _override_gens:
+                    raise ValueError(
+                        f"rte_override: tech '{_tech_name}' matched no gen_nums "
+                        f"in model.G.  Check the 'tech' name against the Tech "
+                        f"column in gen.csv."
+                    )
+                for g in _override_gens:
+                    model.rte_eff[g].set_value(_new_rte)
+                print(
+                    f"rte_override: set rte_eff={_new_rte} for {len(_override_gens)} "
+                    f"gen_nums matching tech='{_tech_name}'"
+                )
         #Charging efficiency of ES technologies
         def es_cha_eff_init(model, g):
             if g in tech_nums['storage']:

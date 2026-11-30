@@ -128,6 +128,11 @@ class ExplanDataHandler():
         #   [{tech: 'Flow_Cand', min_mw: 500}, ...]
         self.storage_min_invest = None
 
+        # Per-technology RTE overrides loaded from YAML rte_override key (E3 sweep).
+        # None disables all overrides.  When set, must be a list of dicts:
+        #   [{'tech': 'REF_X_Cand', 'rte': 0.70}, ...]
+        self.rte_override = None
+
 
     '''Functions to connect data_handler to front-end and define scalar values'''
     '''The following functions are connected to the GUI'''
@@ -429,6 +434,30 @@ class ExplanDataHandler():
             ``min_mw`` (float).  Pass ``None`` to disable the constraint.
         """
         self.storage_min_invest = value
+
+    def set_rte_override(self, value):
+        """Set per-technology RTE overrides loaded from YAML rte_override key.
+
+        Overrides are applied to ``model.rte_eff`` after the Param is initialized
+        from ``storage.csv`` but before the model is solved.  Used by the E3
+        RTE sweep experiment to vary REF_X_Cand efficiency across runs without
+        creating separate data folders or modifying storage.csv.
+
+        Parameters
+        ----------
+        value : list of dict or None
+            Each dict must have the keys ``tech`` (str, matching the ``Tech``
+            column in ``gen.csv``) and ``rte`` (float, 0–1 exclusive).
+            Pass ``None`` (or omit the ``rte_override`` YAML key entirely) to
+            disable overrides and use storage.csv values as-is.
+
+            Example (YAML)::
+
+                rte_override:
+                  - tech: REF_X_Cand
+                    rte: 0.70
+        """
+        self.rte_override = value
 
     # ********************Large Load Integration******************************
     def set_large_load_option(self,value):
@@ -1228,13 +1257,13 @@ class ExplanDataHandler():
             'upv_can': ['Solar_Cand','Solar_LL_Cand'],
             'wind_can': ['Wind_Cand','Wind_LL_Cand'],
             'ng': ['Gas', 'Gas_CC', 'Gas_CT', 'Gas_Cand', 'Gas_CC_Cand','Gas_CT_Cand', 'Gas_LL_Cand'],
-            'storage': ['ES', 'ES_PPA', 'ES_4hr_Cand', 'ES_6hr_Cand', 'ES_8hr_Cand', 'ES_10hr_Cand', 'ES_100hr_Cand', 'Li_Ion_Cand', 'Li_Ion_Cand_1', 'Li_Ion_Cand_2', 'Li_Ion_Cand_3', 'Li_Ion_Cand_4', 'Li_Ion_Cand_5', 'Li_Ion_Cand_6', 'Li_Ion_Cand_7', 'Li_Ion_Cand_8', 'Li_Ion_Cand_9', 'Li_Ion_Cand_10', 'Flow_Cand', 'Grav_Cand', 'PSH_Cand', 'Therm_Cand', 'CAES_Cand', 'Hydrogen_Cand', 'Zinc_Cand', 'Iron_Air_Cand','Li_Ion_Cand_LL_Cand'],
-            'storage_cand': ['ES_4hr_Cand', 'ES_6hr_Cand', 'ES_8hr_Cand', 'ES_10hr_Cand', 'ES_100hr_Cand', 'Li_Ion_Cand', 'Li_Ion_Cand_1', 'Li_Ion_Cand_2', 'Li_Ion_Cand_3', 'Li_Ion_Cand_4', 'Li_Ion_Cand_5', 'Li_Ion_Cand_6', 'Li_Ion_Cand_7', 'Li_Ion_Cand_8', 'Li_Ion_Cand_9', 'Li_Ion_Cand_10', 'Flow_Cand', 'Grav_Cand', 'PSH_Cand', 'Therm_Cand', 'CAES_Cand', 'Hydrogen_Cand', 'Zinc_Cand', 'Iron_Air_Cand','Li_Ion_Cand_LL_Cand'],
+            'storage': ['ES', 'ES_PPA', 'ES_4hr_Cand', 'ES_6hr_Cand', 'ES_8hr_Cand', 'ES_10hr_Cand', 'ES_100hr_Cand', 'Li_Ion_Cand', 'Li_Ion_Cand_1', 'Li_Ion_Cand_2', 'Li_Ion_Cand_3', 'Li_Ion_Cand_4', 'Li_Ion_Cand_5', 'Li_Ion_Cand_6', 'Li_Ion_Cand_7', 'Li_Ion_Cand_8', 'Li_Ion_Cand_9', 'Li_Ion_Cand_10', 'Flow_Cand', 'Grav_Cand', 'PSH_Cand', 'Therm_Cand', 'CAES_Cand', 'Hydrogen_Cand', 'Zinc_Cand', 'Iron_Air_Cand', 'Li_Ion_Cand_LL_Cand', 'SDE_H_Cand', 'MDF_M_Cand', 'MDF_E_Cand', 'LDT_L_Cand', 'LDT_M_Cand', 'LDM_H_Cand', 'LDM_L_Cand', 'ULC_Cand', 'REF_X_Cand'],
+            'storage_cand': ['ES_4hr_Cand', 'ES_6hr_Cand', 'ES_8hr_Cand', 'ES_10hr_Cand', 'ES_100hr_Cand', 'Li_Ion_Cand', 'Li_Ion_Cand_1', 'Li_Ion_Cand_2', 'Li_Ion_Cand_3', 'Li_Ion_Cand_4', 'Li_Ion_Cand_5', 'Li_Ion_Cand_6', 'Li_Ion_Cand_7', 'Li_Ion_Cand_8', 'Li_Ion_Cand_9', 'Li_Ion_Cand_10', 'Flow_Cand', 'Grav_Cand', 'PSH_Cand', 'Therm_Cand', 'CAES_Cand', 'Hydrogen_Cand', 'Zinc_Cand', 'Iron_Air_Cand', 'Li_Ion_Cand_LL_Cand', 'SDE_H_Cand', 'MDF_M_Cand', 'MDF_E_Cand', 'LDT_L_Cand', 'LDT_M_Cand', 'LDM_H_Cand', 'LDM_L_Cand', 'ULC_Cand', 'REF_X_Cand'],
             #'storage_cand_year': ['Li_Ion_Cand_2', 'Li_Ion_Cand_3', 'Li_Ion_Cand_4', 'Li_Ion_Cand_5', 'Li_Ion_Cand_6', 'Li_Ion_Cand_7', 'Li_Ion_Cand_8', 'Li_Ion_Cand_9', 'Li_Ion_Cand_10'],
-            'ldes': ['ES_100hr_Cand', 'Grav_Cand', 'PSH_Cand', 'Therm_Cand', 'CAES_Cand', 'Hydrogen_Cand', 'Zinc_Cand', 'Flow_Cand', 'Iron_Air_Cand'],
+            'ldes': ['ES_100hr_Cand', 'Grav_Cand', 'PSH_Cand', 'Therm_Cand', 'CAES_Cand', 'Hydrogen_Cand', 'Zinc_Cand', 'Flow_Cand', 'Iron_Air_Cand', 'MDF_M_Cand', 'MDF_E_Cand', 'LDT_L_Cand', 'LDT_M_Cand', 'LDM_H_Cand', 'LDM_L_Cand', 'ULC_Cand', 'REF_X_Cand'],
             'dr': ['DR_Cand'],
             'renewables': ['Solar', 'Solar_RT', 'CSP', 'Solar_PPA', 'Hydro', 'Wind', 'Wind_PPA', 'Solar_Cand', 'Wind_Cand','Solar_LL_Cand','Wind_LL_Cand'],
-            'candidates': ['Solar_Cand', 'Wind_Cand', 'Gas_Cand', 'Gas_CC_Cand','Gas_CT_Cand', 'ES_4hr_Cand', 'ES_6hr_Cand', 'ES_8hr_Cand', 'ES_10hr_Cand', 'ES_100hr_Cand', 'Li_Ion_Cand', 'Li_Ion_Cand_1', 'Li_Ion_Cand_2', 'Li_Ion_Cand_3', 'Li_Ion_Cand_4', 'Li_Ion_Cand_5', 'Li_Ion_Cand_6', 'Li_Ion_Cand_7', 'Li_Ion_Cand_8', 'Li_Ion_Cand_9', 'Li_Ion_Cand_10', 'Flow_Cand', 'Grav_Cand', 'PSH_Cand', 'Therm_Cand', 'CAES_Cand', 'Hydrogen_Cand', 'Zinc_Cand', 'DR_Cand', 'Iron_Air_Cand','Gas_LL_Cand','Li_Ion_Cand_LL_Cand','Solar_LL_Cand','Wind_LL_Cand'],
+            'candidates': ['Solar_Cand', 'Wind_Cand', 'Gas_Cand', 'Gas_CC_Cand','Gas_CT_Cand', 'ES_4hr_Cand', 'ES_6hr_Cand', 'ES_8hr_Cand', 'ES_10hr_Cand', 'ES_100hr_Cand', 'Li_Ion_Cand', 'Li_Ion_Cand_1', 'Li_Ion_Cand_2', 'Li_Ion_Cand_3', 'Li_Ion_Cand_4', 'Li_Ion_Cand_5', 'Li_Ion_Cand_6', 'Li_Ion_Cand_7', 'Li_Ion_Cand_8', 'Li_Ion_Cand_9', 'Li_Ion_Cand_10', 'Flow_Cand', 'Grav_Cand', 'PSH_Cand', 'Therm_Cand', 'CAES_Cand', 'Hydrogen_Cand', 'Zinc_Cand', 'DR_Cand', 'Iron_Air_Cand','Gas_LL_Cand','Li_Ion_Cand_LL_Cand','Solar_LL_Cand','Wind_LL_Cand', 'SDE_H_Cand', 'MDF_M_Cand', 'MDF_E_Cand', 'LDT_L_Cand', 'LDT_M_Cand', 'LDM_H_Cand', 'LDM_L_Cand', 'ULC_Cand', 'REF_X_Cand'],
             'exist': ['Nuclear', 'Coal', 'Gas', 'Gas_CT', 'Gas_CC', 'Geothermal', 'Oil_CT', 'Oil_ST', 'Hydro', 'Wind_PPA', 'Wind', 'Solar_PPA', 'ES_PPA', 'Solar', 'Solar_RT', 'CSP', 'ES'],
             'large_load_gen': ['Solar_LL_Cand','Wind_LL_Cand','Gas_LL_Cand','Li_Ion_Cand_LL_Cand'],
             'large_load_sto': ['Li_Ion_Cand_LL_Cand'],

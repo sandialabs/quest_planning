@@ -126,6 +126,10 @@ class Explan:
         # Key is absent from existing configs, so defaults to None (constraint disabled).
         d.set_storage_min_invest(config.get('storage_min_invest', None))
 
+        # E3 RTE sweep: optional per-technology RTE override.
+        # Key is absent from all non-E3 configs; defaults to None (no override).
+        d.set_rte_override(config.get('rte_override', None))
+
         # HPC: configurable solver thread count (matches SLURM --cpus-per-task).
         # Defaults to 8 when not specified so existing configs are unaffected.
         d.solver_threads = config.get('solver_threads', 8)
