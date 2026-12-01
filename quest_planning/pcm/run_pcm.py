@@ -815,7 +815,16 @@ class PCM_Exporter:
         start_dt = pd.Timestamp(year=int(current_year), month=start_month, day=start_day)
         pcm_hours = int(self.config.get("pcm_hours", 8760))
         lookahead_pad_hours = int(np.ceil(self.config.get("lookahead_hours", 0) / 24) * 24)
-        total_hours = pcm_hours + lookahead_pad_hours
+        # If pcm_hours equals a standard year (8760) with no lookahead, use the
+        # actual calendar year length so leap years (8784 hours) are handled
+        # correctly and end_date always falls on 12/31 of the simulation year.
+        year_start = pd.Timestamp(year=int(current_year), month=1, day=1)
+        year_end = pd.Timestamp(year=int(current_year) + 1, month=1, day=1)
+        actual_year_hours = int((year_end - year_start).total_seconds() / 3600)
+        if pcm_hours == 8760 and lookahead_pad_hours == 0:
+            total_hours = actual_year_hours
+        else:
+            total_hours = pcm_hours + lookahead_pad_hours
         end_dt = start_dt + pd.Timedelta(hours=total_hours - 1)
         pcm_yaml["start_date"] = start_dt.strftime("%m/%d/%Y")
         pcm_yaml["end_date"] = end_dt.strftime("%m/%d/%Y")
