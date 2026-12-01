@@ -363,14 +363,27 @@ class PCM_Exporter:
         exports input.yaml, network (bus, branch, load), generation and
         storage CSV files, and then runs QuESt PCM.
 
+        If the PCM virtual environment (env_pcm) is not installed, the CSV/YAML
+        input files are still exported for all years; only the JSON conversion
+        and market simulation steps are skipped (with a printed warning).
+
         Parameters:
             export_years: iterable of int
                 Years to export under the PCM_Data folder.
         """
-        
+
         pcm_folder_path = os.path.join(self.results.folder_path, "Production_Cost")
         self.main_path = pcm_folder_path
         os.makedirs(pcm_folder_path, exist_ok=True)
+
+        # Check once whether the PCM venv python binary exists.  If not, all
+        # CSV/YAML inputs are still exported but JSON conversion and simulation
+        # are skipped rather than raising FileNotFoundError in subprocess.Popen.
+        pcm_available = Path(self.pcm_path).exists()
+        if not pcm_available:
+            print(f"WARNING: PCM venv not found at {self.pcm_path}. "
+                  f"CSV/YAML inputs will be exported for all years; "
+                  f"JSON conversion and PCM simulation skipped.")
 
         for year in export_years:
             current_folder_path = os.path.join(pcm_folder_path, str(year))
@@ -385,14 +398,15 @@ class PCM_Exporter:
             self.export_gen_data(syst_folder_path, year)
             #export storage_data
             self.export_storage_data(syst_folder_path, year)
-            #export reserves 
-            self.export_reserves(syst_folder_path, year) 
+            #export reserves
+            self.export_reserves(syst_folder_path, year)
             #Export config files
             yaml_dir = self.export_yaml_file(current_folder_path, year)
-            #Run PCM
-            self.export_PCM_json(current_folder_path, yaml_dir, syst_folder_path, year)
-            if self.config.get("run_production_cost", False):
-                self.run_PCM(current_folder_path, yaml_dir, syst_folder_path, year)
+            #Run PCM (only when venv is available)
+            if pcm_available:
+                self.export_PCM_json(current_folder_path, yaml_dir, syst_folder_path, year)
+                if self.config.get("run_production_cost", False):
+                    self.run_PCM(current_folder_path, yaml_dir, syst_folder_path, year)
                 
     def export_network_data(self, folder_path, current_year):
         """
