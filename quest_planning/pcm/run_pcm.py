@@ -549,7 +549,7 @@ class PCM_Exporter:
         thermal_candidates = list(set(self.data_inputs.tech_categories["thermal"]) & set(self.data_inputs.tech_categories["candidates"]))
         gen_df_cand = exp_gen_df[exp_gen_df["Tech"].isin(thermal_candidates)].set_index("Gen_num")
 
-        gen_mix = self.results.rd["P_cap_total"]
+        gen_mix = self.results.rd["P_cap_total"].reset_index()
         current_year_gen_mix = gen_mix[gen_mix["y"] == current_year].set_index("g")
 
         gen_df = exp_gen_df[exp_gen_df["Tech"].isin(storage_types) == False].set_index("Gen_num")
@@ -721,8 +721,8 @@ class PCM_Exporter:
         if storage_df.empty:
             return
         
-        gen_mix = self.results.rd["P_cap_total"]
-        storage_energy = self.results.rd["Store"]
+        gen_mix = self.results.rd["P_cap_total"].reset_index()
+        storage_energy = self.results.rd["Store"].reset_index()
         storage_dat = self.data_inputs.load_data[self.index('storage')].set_index("Gen_num")
         current_year_gen_mix = gen_mix[gen_mix["y"] == current_year].set_index("g")
         current_year_storage_energy = storage_energy[storage_energy["y"] == current_year].set_index("g")
