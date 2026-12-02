@@ -1836,6 +1836,10 @@ class ExplanOptimizer(Optimizer):
 
         all_pars = {}
         for p in instance.component_objects(pm.Param, active=True):
+            # Skip any Param not registered in par_index_labels (e.g., dynamically
+            # added Params such as storage_max_mw from cStoreMaxSysInv).
+            if str(p) not in self.par_index_labels:
+                continue
             parobject = getattr(instance, str(p))
             keys = list(parobject.extract_values().keys())
             #print(parobject)
