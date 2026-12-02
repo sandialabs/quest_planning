@@ -496,14 +496,14 @@ class ExplanOptimizer(Optimizer):
         else:
             pass
         '''
-        if self.data_handler.resource_bus_limit_dict is not None:
+        if self.data_handler.resource_bus_limit_dict:
             d = self.data_handler.resource_bus_limit_dict
             
             solar_dict = {}
             wind_dict = {}
             storage_dict = {}
             gas_dict={}
-            if d is not None:
+            if d:
                 for item in d:
                     solar_dict = item['solar']
                     wind_dict = item['wind']

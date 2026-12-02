@@ -409,7 +409,7 @@ class ExplanConstraints:
                 model.STORAGE_MIN_TECHS, rule=self.cStoreMinSysInv)
 
         # RTE study: optional maximum system-wide storage investment ceilings.
-        if self.data_handler.storage_max_invest is not None:
+        if self.data_handler.storage_max_invest:
             model.STORAGE_MAX_TECHS = pm.Set(
                 initialize=[item['tech']
                             for item in self.data_handler.storage_max_invest])
