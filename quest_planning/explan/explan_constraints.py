@@ -420,7 +420,7 @@ class ExplanConstraints:
             model.cStoreMaxSysInv = pm.Constraint(
                 model.STORAGE_MAX_TECHS, rule=self.cStoreMaxSysInv)
 
-        if self.data_handler.resource_bus_limit_dict is not None:
+        if self.data_handler.resource_bus_limit_dict:
             model.cResourceByBus = pm.Constraint(
                 model.B_G_can, rule=self.cResourceByBus)
         
