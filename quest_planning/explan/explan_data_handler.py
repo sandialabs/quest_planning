@@ -25,6 +25,7 @@ class ExplanDataHandler():
         self.tx_model = None
         self.trans_expansion = None
         self.load_growth = 1.5#None - Default value
+        self.load_base_year = None
         self.load_forecast = None
         self.es_cost = None
         self.ldes_switch = False
@@ -127,6 +128,11 @@ class ExplanDataHandler():
         # None disables the constraint.  When set, must be a list of dicts:
         #   [{tech: 'Flow_Cand', min_mw: 500}, ...]
         self.storage_min_invest = None
+
+        # Maximum system-wide storage investment by technology (RTE study).
+        # None disables the constraint.  When set, must be a list of dicts:
+        #   [{tech: 'Flow_Cand', max_mw: 0}, ...]
+        self.storage_max_invest = None
 
         # Per-technology RTE overrides loaded from YAML rte_override key (E3 sweep).
         # None disables all overrides.  When set, must be a list of dicts:
@@ -306,7 +312,26 @@ class ExplanDataHandler():
         else:
             self.load_growth = float(load_growth_value) / 100
             self.regional_load_growth = None
-    
+
+    def set_load_base_year(self, value):
+        """Set the anchor year for load growth compounding.
+
+        The growth multiplier applied to raw load data is
+        ``(1 + load_growth) ** (y - load_base_year)`` for each planning
+        year *y*.  When *value* is ``None`` (the default for configs that
+        do not specify the parameter), the anchor is deferred to
+        ``self.years[0]`` at the point of use, preserving pre-existing
+        behaviour for all configs that omit this key.
+
+        Parameters
+        ----------
+        value : int or None
+            Calendar year to anchor growth from, e.g. 2026.  Pass
+            ``None`` to use ``self.years[0]`` as the anchor (legacy
+            behaviour).
+        """
+        self.load_base_year = int(value) if value is not None else None
+
     def set_ldes_switch(self,value):
         """Set the ldes_switch"""
         self.ldes_switch = value
@@ -434,6 +459,22 @@ class ExplanDataHandler():
             ``min_mw`` (float).  Pass ``None`` to disable the constraint.
         """
         self.storage_min_invest = value
+
+    def set_storage_max_invest(self, value):
+        """Set per-technology system-wide maximum power investment cap.
+
+        Mirror of set_storage_min_invest(). When specified in YAML as a list
+        of {tech, max_mw} dicts, the optimizer cannot invest more than max_mw
+        of total power capacity (summed across all buses and all years) in the
+        named technology.  Setting max_mw=0 completely blocks investment.
+
+        Parameters
+        ----------
+        value : list of dict or None
+            Each dict must have keys 'tech' (str) and 'max_mw' (numeric).
+            Pass None (or omit from YAML) to impose no ceiling.
+        """
+        self.storage_max_invest = value
 
     def set_rte_override(self, value):
         """Set per-technology RTE overrides loaded from YAML rte_override key.
@@ -1257,13 +1298,13 @@ class ExplanDataHandler():
             'upv_can': ['Solar_Cand','Solar_LL_Cand'],
             'wind_can': ['Wind_Cand','Wind_LL_Cand'],
             'ng': ['Gas', 'Gas_CC', 'Gas_CT', 'Gas_Cand', 'Gas_CC_Cand','Gas_CT_Cand', 'Gas_LL_Cand'],
-            'storage': ['ES', 'ES_PPA', 'ES_4hr_Cand', 'ES_6hr_Cand', 'ES_8hr_Cand', 'ES_10hr_Cand', 'ES_100hr_Cand', 'Li_Ion_Cand', 'Li_Ion_Cand_1', 'Li_Ion_Cand_2', 'Li_Ion_Cand_3', 'Li_Ion_Cand_4', 'Li_Ion_Cand_5', 'Li_Ion_Cand_6', 'Li_Ion_Cand_7', 'Li_Ion_Cand_8', 'Li_Ion_Cand_9', 'Li_Ion_Cand_10', 'Flow_Cand', 'Grav_Cand', 'PSH_Cand', 'Therm_Cand', 'CAES_Cand', 'Hydrogen_Cand', 'Zinc_Cand', 'Iron_Air_Cand', 'Li_Ion_Cand_LL_Cand', 'SDE_H_Cand', 'MDF_M_Cand', 'MDF_E_Cand', 'LDT_L_Cand', 'LDT_M_Cand', 'LDM_H_Cand', 'LDM_L_Cand', 'ULC_Cand', 'REF_X_Cand'],
-            'storage_cand': ['ES_4hr_Cand', 'ES_6hr_Cand', 'ES_8hr_Cand', 'ES_10hr_Cand', 'ES_100hr_Cand', 'Li_Ion_Cand', 'Li_Ion_Cand_1', 'Li_Ion_Cand_2', 'Li_Ion_Cand_3', 'Li_Ion_Cand_4', 'Li_Ion_Cand_5', 'Li_Ion_Cand_6', 'Li_Ion_Cand_7', 'Li_Ion_Cand_8', 'Li_Ion_Cand_9', 'Li_Ion_Cand_10', 'Flow_Cand', 'Grav_Cand', 'PSH_Cand', 'Therm_Cand', 'CAES_Cand', 'Hydrogen_Cand', 'Zinc_Cand', 'Iron_Air_Cand', 'Li_Ion_Cand_LL_Cand', 'SDE_H_Cand', 'MDF_M_Cand', 'MDF_E_Cand', 'LDT_L_Cand', 'LDT_M_Cand', 'LDM_H_Cand', 'LDM_L_Cand', 'ULC_Cand', 'REF_X_Cand'],
+            'storage': ['ES', 'ES_PPA', 'ES_4hr_Cand', 'ES_6hr_Cand', 'ES_8hr_Cand', 'ES_10hr_Cand', 'ES_100hr_Cand', 'Li_Ion_Cand', 'Li_Ion_Cand_1', 'Li_Ion_Cand_2', 'Li_Ion_Cand_3', 'Li_Ion_Cand_4', 'Li_Ion_Cand_5', 'Li_Ion_Cand_6', 'Li_Ion_Cand_7', 'Li_Ion_Cand_8', 'Li_Ion_Cand_9', 'Li_Ion_Cand_10', 'Flow_Cand', 'Grav_Cand', 'PSH_Cand', 'Therm_Cand', 'CAES_Cand', 'Hydrogen_Cand', 'Zinc_Cand', 'Iron_Air_Cand', 'Li_Ion_Cand_LL_Cand', 'SDE_H_Cand', 'MDF_M_Cand', 'MDF_E_Cand', 'LDT_L_Cand', 'LDT_M_Cand', 'LDM_H_Cand', 'LDM_L_Cand', 'ULC_Cand', 'REF_X_Cand', 'SDHE_Cand', 'MDME_C1_Cand', 'MDME_C2_Cand', 'MDME_C3_Cand', 'MDME_C4_Cand', 'MDME_C5_Cand', 'LDLE_C1_Cand', 'LDLE_C2_Cand', 'LDLE_C3_Cand', 'LDLE_C4_Cand', 'LDLE_C5_Cand'],
+            'storage_cand': ['ES_4hr_Cand', 'ES_6hr_Cand', 'ES_8hr_Cand', 'ES_10hr_Cand', 'ES_100hr_Cand', 'Li_Ion_Cand', 'Li_Ion_Cand_1', 'Li_Ion_Cand_2', 'Li_Ion_Cand_3', 'Li_Ion_Cand_4', 'Li_Ion_Cand_5', 'Li_Ion_Cand_6', 'Li_Ion_Cand_7', 'Li_Ion_Cand_8', 'Li_Ion_Cand_9', 'Li_Ion_Cand_10', 'Flow_Cand', 'Grav_Cand', 'PSH_Cand', 'Therm_Cand', 'CAES_Cand', 'Hydrogen_Cand', 'Zinc_Cand', 'Iron_Air_Cand', 'Li_Ion_Cand_LL_Cand', 'SDE_H_Cand', 'MDF_M_Cand', 'MDF_E_Cand', 'LDT_L_Cand', 'LDT_M_Cand', 'LDM_H_Cand', 'LDM_L_Cand', 'ULC_Cand', 'REF_X_Cand', 'SDHE_Cand', 'MDME_C1_Cand', 'MDME_C2_Cand', 'MDME_C3_Cand', 'MDME_C4_Cand', 'MDME_C5_Cand', 'LDLE_C1_Cand', 'LDLE_C2_Cand', 'LDLE_C3_Cand', 'LDLE_C4_Cand', 'LDLE_C5_Cand'],
             #'storage_cand_year': ['Li_Ion_Cand_2', 'Li_Ion_Cand_3', 'Li_Ion_Cand_4', 'Li_Ion_Cand_5', 'Li_Ion_Cand_6', 'Li_Ion_Cand_7', 'Li_Ion_Cand_8', 'Li_Ion_Cand_9', 'Li_Ion_Cand_10'],
-            'ldes': ['ES_100hr_Cand', 'Grav_Cand', 'PSH_Cand', 'Therm_Cand', 'CAES_Cand', 'Hydrogen_Cand', 'Zinc_Cand', 'Flow_Cand', 'Iron_Air_Cand', 'MDF_M_Cand', 'MDF_E_Cand', 'LDT_L_Cand', 'LDT_M_Cand', 'LDM_H_Cand', 'LDM_L_Cand', 'ULC_Cand', 'REF_X_Cand'],
+            'ldes': ['ES_100hr_Cand', 'Grav_Cand', 'PSH_Cand', 'Therm_Cand', 'CAES_Cand', 'Hydrogen_Cand', 'Zinc_Cand', 'Flow_Cand', 'Iron_Air_Cand', 'MDF_M_Cand', 'MDF_E_Cand', 'LDT_L_Cand', 'LDT_M_Cand', 'LDM_H_Cand', 'LDM_L_Cand', 'ULC_Cand', 'REF_X_Cand', 'MDME_C1_Cand', 'MDME_C2_Cand', 'MDME_C3_Cand', 'MDME_C4_Cand', 'MDME_C5_Cand', 'LDLE_C1_Cand', 'LDLE_C2_Cand', 'LDLE_C3_Cand', 'LDLE_C4_Cand', 'LDLE_C5_Cand'],
             'dr': ['DR_Cand'],
             'renewables': ['Solar', 'Solar_RT', 'CSP', 'Solar_PPA', 'Hydro', 'Wind', 'Wind_PPA', 'Solar_Cand', 'Wind_Cand','Solar_LL_Cand','Wind_LL_Cand'],
-            'candidates': ['Solar_Cand', 'Wind_Cand', 'Gas_Cand', 'Gas_CC_Cand','Gas_CT_Cand', 'ES_4hr_Cand', 'ES_6hr_Cand', 'ES_8hr_Cand', 'ES_10hr_Cand', 'ES_100hr_Cand', 'Li_Ion_Cand', 'Li_Ion_Cand_1', 'Li_Ion_Cand_2', 'Li_Ion_Cand_3', 'Li_Ion_Cand_4', 'Li_Ion_Cand_5', 'Li_Ion_Cand_6', 'Li_Ion_Cand_7', 'Li_Ion_Cand_8', 'Li_Ion_Cand_9', 'Li_Ion_Cand_10', 'Flow_Cand', 'Grav_Cand', 'PSH_Cand', 'Therm_Cand', 'CAES_Cand', 'Hydrogen_Cand', 'Zinc_Cand', 'DR_Cand', 'Iron_Air_Cand','Gas_LL_Cand','Li_Ion_Cand_LL_Cand','Solar_LL_Cand','Wind_LL_Cand', 'SDE_H_Cand', 'MDF_M_Cand', 'MDF_E_Cand', 'LDT_L_Cand', 'LDT_M_Cand', 'LDM_H_Cand', 'LDM_L_Cand', 'ULC_Cand', 'REF_X_Cand'],
+            'candidates': ['Solar_Cand', 'Wind_Cand', 'Gas_Cand', 'Gas_CC_Cand','Gas_CT_Cand', 'ES_4hr_Cand', 'ES_6hr_Cand', 'ES_8hr_Cand', 'ES_10hr_Cand', 'ES_100hr_Cand', 'Li_Ion_Cand', 'Li_Ion_Cand_1', 'Li_Ion_Cand_2', 'Li_Ion_Cand_3', 'Li_Ion_Cand_4', 'Li_Ion_Cand_5', 'Li_Ion_Cand_6', 'Li_Ion_Cand_7', 'Li_Ion_Cand_8', 'Li_Ion_Cand_9', 'Li_Ion_Cand_10', 'Flow_Cand', 'Grav_Cand', 'PSH_Cand', 'Therm_Cand', 'CAES_Cand', 'Hydrogen_Cand', 'Zinc_Cand', 'DR_Cand', 'Iron_Air_Cand','Gas_LL_Cand','Li_Ion_Cand_LL_Cand','Solar_LL_Cand','Wind_LL_Cand', 'SDE_H_Cand', 'MDF_M_Cand', 'MDF_E_Cand', 'LDT_L_Cand', 'LDT_M_Cand', 'LDM_H_Cand', 'LDM_L_Cand', 'ULC_Cand', 'REF_X_Cand', 'SDHE_Cand', 'MDME_C1_Cand', 'MDME_C2_Cand', 'MDME_C3_Cand', 'MDME_C4_Cand', 'MDME_C5_Cand', 'LDLE_C1_Cand', 'LDLE_C2_Cand', 'LDLE_C3_Cand', 'LDLE_C4_Cand', 'LDLE_C5_Cand'],
             'exist': ['Nuclear', 'Coal', 'Gas', 'Gas_CT', 'Gas_CC', 'Geothermal', 'Oil_CT', 'Oil_ST', 'Hydro', 'Wind_PPA', 'Wind', 'Solar_PPA', 'ES_PPA', 'Solar', 'Solar_RT', 'CSP', 'ES'],
             'large_load_gen': ['Solar_LL_Cand','Wind_LL_Cand','Gas_LL_Cand','Li_Ion_Cand_LL_Cand'],
             'large_load_sto': ['Li_Ion_Cand_LL_Cand'],
@@ -2263,8 +2304,13 @@ class ExplanDataHandler():
                         #13.0357, 13.0357, 12.0357, 13.0357, 1]
 
                     # --- scale for future years using load growth ---
-                    for y in self.years[1:]:
-                        years_since_base = self.year_gap_array[self.years.index(y)]
+                    # --- scale ALL years using compounded growth from anchor ---
+                    # _anchor = load_base_year if set, else falls back to years[0].
+                    # Using y - _anchor gives true cumulative compounding and also
+                    # handles single-year runs (years[1:] would be empty otherwise).
+                    _anchor = self.load_base_year if self.load_base_year is not None else self.years[0]
+                    for y in self.years:
+                        years_since_base = y - _anchor
                         growth_factor = (1 + self.load_growth) ** years_since_base
                         sim_block[str(y)] = growth_factor * sim_block[str(base_year)]
                         # keep same dt_info
@@ -2297,10 +2343,15 @@ class ExplanDataHandler():
                             # load for year y
                             #load_df_y = load_df.loc[load_df['year'] == y]
     
-                        sim_block[str(
-                            self.years[0])] = load_df[self.load_forecast].values
-                        dt_info[str(
-                            self.years[0])] = load_df['datetime'].values
+                        # Apply compounded growth from anchor year to the single
+                        # planning year. When load_base_year is None, anchor
+                        # defaults to years[0] and growth_factor = 1.0 (no change
+                        # from pre-existing behaviour for configs that omit the key).
+                        _anchor = self.load_base_year if self.load_base_year is not None else self.years[0]
+                        _fy = self.years[0]
+                        _growth_factor = (1 + self.load_growth) ** (_fy - _anchor)
+                        sim_block[str(_fy)] = _growth_factor * load_df[self.load_forecast].values
+                        dt_info[str(_fy)] = load_df['datetime'].values
                         
                         season_time_duration = 1 
 

@@ -73,6 +73,10 @@ class Explan:
                 regional_load_growth_option=False
             )
 
+        # Anchor year for load growth compounding: (1 + rate)^(y - load_base_year).
+        # Defaults to None; set_load_base_year() will fall back to self.years[0] when None.
+        d.set_load_base_year(config.get('load_base_year', None))
+
         #To include time varying capacity credits
         if config.get('time_varying_capacity_credit', False):
             d.set_capacity_credits(config.get('time_varying_capacity_credit'))
@@ -125,6 +129,10 @@ class Explan:
         # RTE study: optional system-wide storage investment floor.
         # Key is absent from existing configs, so defaults to None (constraint disabled).
         d.set_storage_min_invest(config.get('storage_min_invest', None))
+
+        # RTE study: optional system-wide storage investment ceiling.
+        # Key is absent from existing configs, so defaults to None (constraint disabled).
+        d.set_storage_max_invest(config.get('storage_max_invest', None))
 
         # E3 RTE sweep: optional per-technology RTE override.
         # Key is absent from all non-E3 configs; defaults to None (no override).

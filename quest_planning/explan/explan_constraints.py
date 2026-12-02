@@ -344,7 +344,8 @@ class ExplanConstraints:
         '''
         Define the power balance constraints of the optimization model
         '''
-        model.cPwrBal = pm.Constraint(model.B, model.Y, model.S_I, rule=self.cPwrBal)
+        if self.data_handler.tx_model != 'copper_sheet':
+            model.cPwrBal = pm.Constraint(model.B, model.Y, model.S_I, rule=self.cPwrBal)
         model.cLNSMax = pm.Constraint(model.B, model.Y, model.S_I, rule=self.cLNSMax)
         if self.data_handler.large_load_option:
             model.cLLnet = pm.Constraint(model.B_LL, model.Y, model.S_I, rule=self.cLLnet)
@@ -406,6 +407,18 @@ class ExplanConstraints:
                             for item in self.data_handler.storage_min_invest})
             model.cStoreMinSysInv = pm.Constraint(
                 model.STORAGE_MIN_TECHS, rule=self.cStoreMinSysInv)
+
+        # RTE study: optional maximum system-wide storage investment ceilings.
+        if self.data_handler.storage_max_invest is not None:
+            model.STORAGE_MAX_TECHS = pm.Set(
+                initialize=[item['tech']
+                            for item in self.data_handler.storage_max_invest])
+            model.storage_max_mw = pm.Param(
+                model.STORAGE_MAX_TECHS,
+                initialize={item['tech']: item['max_mw']
+                            for item in self.data_handler.storage_max_invest})
+            model.cStoreMaxSysInv = pm.Constraint(
+                model.STORAGE_MAX_TECHS, rule=self.cStoreMaxSysInv)
 
         if self.data_handler.resource_bus_limit_dict is not None:
             model.cResourceByBus = pm.Constraint(
@@ -1483,6 +1496,10 @@ class ExplanConstraints:
                     if y > model.Y.at(1) and model.year_gap_array[y] <= 1 and y != model.Y.at(-1):#TODO:check the logic here
                         return model.P_cap_total[b, g, y] == model.P_cap[g] + sum(model.G_inv[b, g, y1] for y1 in range(model.Y.at(1), y-model.G_lt[g]))
                 else:
+                    # Single-year run: the only year is simultaneously first and last.
+                    # Investment must be immediately available for dispatch.
+                    if len(self.data_handler.years) == 1:
+                        return model.P_cap_total[b, g, y] == model.P_cap[g] + model.G_inv[b, g, y]
                     if y == model.Y.at(1):
                         if self.data_handler.large_load_option and (b,g) in model.B_G_LL:
                             return model.P_cap_total[b, g, y] == model.P_cap[g]+ model.G_inv[b, g, y]
@@ -1528,11 +1545,20 @@ class ExplanConstraints:
                         if y1 <= y
                     )
                 else:
-                    online_storage_investment = sum(
-                        model.Sto_inv[b, g, y1]
-                        for y1 in self.data_handler.years
-                        if y1 + model.G_lt[g] <= y
-                    )
+                    if len(self.data_handler.years) == 1:
+                        # Single-year run: waive LeadTime — investment is available
+                        # for dispatch in the same year it is made.
+                        online_storage_investment = sum(
+                            model.Sto_inv[b, g, y1]
+                            for y1 in self.data_handler.years
+                            if y1 <= y
+                        )
+                    else:
+                        online_storage_investment = sum(
+                            model.Sto_inv[b, g, y1]
+                            for y1 in self.data_handler.years
+                            if y1 + model.G_lt[g] <= y
+                        )
 
                 return model.Store[b, g, y] == base_storage + online_storage_investment
 
@@ -1595,7 +1621,11 @@ class ExplanConstraints:
                 if self.data_handler.ldes_switch is False and (b, g) in model.B_G_ldes:
                     return model.G_inv[b, g, y] <= 0
                 else:
-                    if y == model.Y.at(-1):
+                    if len(self.data_handler.years) == 1:
+                        # Single-year run: use the normal annual cap (year_gap=1 × CandCap).
+                        # The 20× terminal-year relaxation is inappropriate for single-year snapshots.
+                        return model.G_inv[b, g, y] <= model.year_gap_array[y]*model.P_cap_cand[g]
+                    elif y == model.Y.at(-1):
                         return model.G_inv[b, g, y] <= 20*model.P_cap_cand[g] #relax constraint for now...
                     else:
                         return model.G_inv[b, g, y] <= model.year_gap_array[y]*model.P_cap_cand[g]
@@ -1712,6 +1742,32 @@ class ExplanConstraints:
                 for (b, g) in pairs
                 for y in model.Y)
             >= model.storage_min_mw[tech_name] / scale
+        )
+
+    def cStoreMaxSysInv(self, model, tech_name):
+        """Maximum system-wide storage investment cap for RTE study scenarios.
+
+        Mirror of cStoreMinSysInv. Enforces an upper bound on the total power
+        capacity of technology ``tech_name`` invested across all buses and all
+        planning years.  Setting ``max_mw=0`` completely blocks investment in
+        the named technology.
+
+        Only registered when ``data_handler.storage_max_invest`` is not None
+        (see ``investment_constraints``).  Indexed over ``STORAGE_MAX_TECHS``.
+
+        Numerical scaling by 1e3 matches ``cStoreMinSysInv`` to keep constraint
+        coefficients well-conditioned for the solver.
+        """
+        pairs = [(b, g) for (b, g) in model.B_G_sto_cand
+                 if self._gen_num_to_tech.get(g) == tech_name]
+        if not pairs:
+            return pm.Constraint.Skip
+        scale = 1000.0
+        return (
+            sum(model.G_inv[b, g, y] / scale
+                for (b, g) in pairs
+                for y in model.Y)
+            <= model.storage_max_mw[tech_name] / scale
         )
 
     def cResourceByBus(self, model, b, g):
