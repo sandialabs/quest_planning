@@ -90,6 +90,7 @@ class ExplanDataHandler():
         self.soc_min = 0.2
         self.soc_max = 0.8
         self.ini_level = 0.5
+        self.terminal_level = 0.5
         self.es_degradation = 0.03#annual degradation of ES technologies
         self.end_effects = 10
         self.tax_credit_end_year = 2032
@@ -440,11 +441,26 @@ class ExplanDataHandler():
         else:
             self.system_wide_gas_max = value
     
-    def set_es_soc_min_max(self,soc_min,soc_max,ini_level):
-        '''Set ES SOC minimum, maximum, and initial level'''
+    def set_es_soc_min_max(self, soc_min, soc_max, ini_level, terminal_level=None):
+        '''Set ES SOC minimum, maximum, initial level, and terminal level.
+
+        Parameters
+        ----------
+        soc_min : float
+            Minimum SOC as a percentage (e.g. 20 for 20%).
+        soc_max : float
+            Maximum SOC as a percentage (e.g. 80 for 80%).
+        ini_level : float
+            Start-of-period SOC reset level as a percentage (e.g. 0 for 0%).
+        terminal_level : float or None
+            End-of-period SOC lower bound as a percentage (e.g. 50 for 50%).
+            When None (default), falls back to ini_level to preserve existing
+            behaviour for all configs that do not specify this parameter.
+        '''
         self.soc_min = soc_min/100
         self.soc_max = soc_max/100
         self.ini_level = ini_level/100
+        self.terminal_level = (ini_level if terminal_level is None else terminal_level) / 100
     
     def set_resource_bus_limits(self,d):
         self.resource_bus_limit_dict = d

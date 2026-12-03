@@ -108,7 +108,9 @@ class Explan:
         d.set_prm(config['prm'], regional_load_growth_option=config.get('regional_load_growth_option', False))
         
         #ES min and max SOC %
-        d.set_es_soc_min_max(config['soc_min'],config['soc_max'],config['ini_level'])
+        # terminal_level is optional; defaults to ini_level when absent (backward-compatible).
+        d.set_es_soc_min_max(config['soc_min'], config['soc_max'], config['ini_level'],
+                             terminal_level=config.get('terminal_level', None))
         
         #Custom retirement schedule
         d.set_custom_retirement_years(config['custom_retirement'],
