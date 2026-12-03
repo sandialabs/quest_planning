@@ -763,15 +763,16 @@ class ExplanConstraints:
         SOC has to be greater than or equal to the battery's lower limit.
 
         Exception: the constraint is skipped at the initial reset timestep
-        (s=1, i=0, y=years[0]) because cSOC_old forces SOC == ini_level * Store
+        (s=1, i=0, all years) because cSOC_old forces SOC == ini_level * Store
         at that step, which may be below soc_min by design (e.g. ini_level=0).
         Applying cSOCmin there would create an infeasibility whenever ini_level
         < soc_min and Store > 0.
         '''
         if (b, g) in self.storage_tuple:
-            # Skip the initial reset step — SOC is set by cSOC_old (ini_level),
-            # which may legitimately be below soc_min.
-            if s == 1 and i == 0 and y == self._first_year:
+            # Skip the initial reset step for every planning year — SOC is set
+            # by cSOC_old (ini_level) at s=1, i=0, which may legitimately be
+            # below soc_min.
+            if s == 1 and i == 0:
                 return pm.Constraint.Skip
             return model.SOC[b, g, y, s, i] >= float(self.data_handler.soc_min) * model.Store[b, g, y]
         else:
