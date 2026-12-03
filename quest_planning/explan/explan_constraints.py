@@ -536,9 +536,8 @@ class ExplanConstraints:
             delta = 1
             if (b, g) in model.B_G_ldes:
                 if i == 0:
-                    # First step of each year: use ini_level only for the first
-                    # planning year (s=1 is the only season for full_year LDES);
-                    # all subsequent years start at terminal_level.
+                    # Every year's first season (s=1) starts at ini_level (no free energy).
+                    # All other season-starts use terminal_level.
                     reset = self.ini_level if y == self._first_year else self.terminal_level
                     return model.SOC[b, g, y, s, i] == reset * model.Store[b, g, y]
                 elif i == self.data_handler.M:
@@ -555,9 +554,8 @@ class ExplanConstraints:
                     return model.SOC[b, g, y, s, i] == SOCpre + (model.rte_eff[g] * model.Pcha[b, g, y, s, i] - model.Pdis[b, g, y, s, i]) * delta
             else:
                 if i in self.start_hr or i == 0:
-                    # First step of the year (i=0, s=1): ini_level for first year only.
-                    # All other day-starts use terminal_level.
-                    if i == 0 and s == 1 and y == self._first_year:
+                    # First day of each year (i=0, s=1) → ini_level; all other day-starts → terminal_level.
+                    if i == 0 and s == 1:
                         reset = self.ini_level
                     else:
                         reset = self.terminal_level
@@ -588,8 +586,8 @@ class ExplanConstraints:
                     return model.SOC[b, g, y, s, i] == SOCpre + (model.rte_eff[g] * model.Pcha[b, g, y, s, i] - model.Pdis[b, g, y, s, i]) * delta
             else:
                 if i in [0, 24, 48, 72, 96, 120, 144]:
-                    # i=0, s=1 of the first year → ini_level; all others → terminal_level
-                    if i == 0 and s == 1 and y == self._first_year:
+                    # First day of each year (i=0, s=1) → ini_level; all others → terminal_level.
+                    if i == 0 and s == 1:
                         reset = self.ini_level
                     else:
                         reset = self.terminal_level
@@ -604,9 +602,9 @@ class ExplanConstraints:
             delta = 1
             if (b, g) in model.B_G_ldes:
                 if i == 0:
-                    # s=1, i=0 of the first planning year → ini_level; all other
-                    # season-starts → terminal_level.
-                    reset = self.ini_level if (s == 1 and y == self._first_year) else self.terminal_level
+                    # Every year's first season (s=1) starts at ini_level (no free energy).
+                    # All other season-starts (s=2,3,4,5) use terminal_level.
+                    reset = self.ini_level if s == 1 else self.terminal_level
                     return model.SOC[b, g, y, s, i] == reset * model.Store[b, g, y]
                 elif i == self.data_handler.M:
                     return model.SOC[b, g, y, s, i] >= self.terminal_level * model.Store[b, g, y]
@@ -615,9 +613,9 @@ class ExplanConstraints:
                     return model.SOC[b, g, y, s, i] == SOCpre + (model.rte_eff[g] * model.Pcha[b, g, y, s, i] - model.Pdis[b, g, y, s, i]) * delta
             else:
                 if i % 24 == 0:
-                    # i=0, s=1 of the first planning year → ini_level;
+                    # First day of each year (i=0, s=1) → ini_level;
                     # all other day-starts → terminal_level.
-                    if i == 0 and s == 1 and y == self._first_year:
+                    if i == 0 and s == 1:
                         reset = self.ini_level
                     else:
                         reset = self.terminal_level
@@ -637,18 +635,15 @@ class ExplanConstraints:
             delta = 1
             if (b, g) in model.B_G_ldes:
                 if i == 0 and s == 1:
-                    # Season 1 start: ini_level for first planning year only;
-                    # subsequent years start at terminal_level.
-                    reset = self.ini_level if y == self._first_year else self.terminal_level
-                    return model.SOC[b, g, y, s, i] == reset * model.Store[b, g, y]
+                    # Every year's first season starts at ini_level (no free energy).
+                    return model.SOC[b, g, y, s, i] == self.ini_level * model.Store[b, g, y]
                 elif i == 0 and s in (2, 3, 4):
                     # Seasons 2-4: start from the inter-season carry variable
                     return model.SOC[b, g, y, s, i] == model.SOC_inter[b, g, y, s - 1]
                 elif i == 0 and s == 5:
                     # Peak day (season 5): independent single-day block.
-                    # ini_level for first planning year only; terminal_level thereafter.
-                    reset = self.ini_level if y == self._first_year else self.terminal_level
-                    return model.SOC[b, g, y, s, i] == reset * model.Store[b, g, y]
+                    # Uses terminal_level since it is not the first season.
+                    return model.SOC[b, g, y, s, i] == self.terminal_level * model.Store[b, g, y]
                 elif i == self.data_handler.M:
                     # Terminal condition: last step of season 4 must be >= terminal_level
                     # (not applied to seasons 1-3 since those feed into SOC_inter)
@@ -663,9 +658,9 @@ class ExplanConstraints:
                     SOCpre = model.SOC[b, g, y, s, i - 1]
                     return model.SOC[b, g, y, s, i] == SOCpre + (model.rte_eff[g] * model.Pcha[b, g, y, s, i] - model.Pdis[b, g, y, s, i]) * delta
             else:
-                # Non-LDES: daily reset; ini_level only at first step of first year.
+                # Non-LDES: daily reset; ini_level at first day of each year (i=0, s=1).
                 if i % 24 == 0:
-                    if i == 0 and s == 1 and y == self._first_year:
+                    if i == 0 and s == 1:
                         reset = self.ini_level
                     else:
                         reset = self.terminal_level
@@ -679,8 +674,8 @@ class ExplanConstraints:
         elif block == 'seasonal_blocks':
             if (b, g) in model.B_G_ldes:
                 if i == 0 and s == 1:
-                    reset = self.ini_level if y == self._first_year else self.terminal_level
-                    return model.SOC[b, g, y, s, i] == reset * model.Store[b, g, y]
+                    # Every year's first season starts at ini_level.
+                    return model.SOC[b, g, y, s, i] == self.ini_level * model.Store[b, g, y]
                 elif i == 4 and s == 4:
                     return model.SOC[b, g, y, s, i] >= self.terminal_level * model.Store[b, g, y]
                 elif i == 0 and s != 1:
@@ -691,7 +686,8 @@ class ExplanConstraints:
                     return model.SOC[b, g, y, s, i] == SOCpre + (model.rte_eff[g] * model.Pcha[b, g, y, s, i] - model.Pdis[b, g, y, s, i]) * model.season_time_weight[s, i]
             else:
                 if i == 0:
-                    reset = self.ini_level if (s == 1 and y == self._first_year) else self.terminal_level
+                    # First day of each year (s=1) → ini_level; all other seasons → terminal_level.
+                    reset = self.ini_level if s == 1 else self.terminal_level
                     return model.SOC[b, g, y, s, i] == reset * model.Store[b, g, y]
                 elif i == 5:
                     return model.SOC[b, g, y, s, i] >= self.terminal_level * model.Store[b, g, y]
@@ -703,8 +699,8 @@ class ExplanConstraints:
             delta = 1
             if (b, g) in model.B_G_ldes:
                 if i == self.start_hr:
-                    reset = self.ini_level if y == self._first_year else self.terminal_level
-                    return model.SOC[b, g, y, s, i] == reset * model.Store[b, g, y]
+                    # peak_day has a single block per year — always use ini_level.
+                    return model.SOC[b, g, y, s, i] == self.ini_level * model.Store[b, g, y]
                 elif i == self.end_hr:
                     return model.SOC[b, g, y, s, i] >= self.terminal_level * model.Store[b, g, y]
                 else:
@@ -712,8 +708,8 @@ class ExplanConstraints:
                     return model.SOC[b, g, y, s, i] == SOCpre + (model.rte_eff[g] * model.Pcha[b, g, y, s, i] - model.Pdis[b, g, y, s, i]) * delta
             else:
                 if i == 0:
-                    reset = self.ini_level if y == self._first_year else self.terminal_level
-                    return model.SOC[b, g, y, s, i] == reset * model.Store[b, g, y]
+                    # peak_day has a single day per year — always use ini_level.
+                    return model.SOC[b, g, y, s, i] == self.ini_level * model.Store[b, g, y]
                 elif i == 23:
                     return model.SOC[b, g, y, s, i] >= self.terminal_level * model.Store[b, g, y]
                 else:
