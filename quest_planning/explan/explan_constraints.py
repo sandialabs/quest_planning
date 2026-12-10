@@ -201,7 +201,8 @@ class ExplanConstraints:
         Define the energy storage constraints of the optimization model
         '''
         model.cSOC_old = pm.Constraint(model.B_G_sto, model.Y, model.S_I, rule=self.cSOC_old)
-
+        model.cSOCterm = pm.Constraint(model.B_G_sto, model.Y, model.S,   rule=self.cSOCterm)
+        
         # Cross-season SOC linking for Repr_3Days_Season_Linked.
         # cSOCinter: SOC_inter[b,g,y,s] = SOC[b,g,y,s,M]  (carry end-of-season SOC forward)
         # This is registered only when the linked block is active; the SOC_inter variable
@@ -606,8 +607,13 @@ class ExplanConstraints:
                     # All other season-starts (s=2,3,4,5) use terminal_level.
                     reset = self.ini_level if s == 1 else self.terminal_level
                     return model.SOC[b, g, y, s, i] == reset * model.Store[b, g, y]
-                elif i == self.data_handler.M:
-                    return model.SOC[b, g, y, s, i] >= self.terminal_level * model.Store[b, g, y]
+                elif (i + 1) == self.data_handler.M or (s == 5 and i == 23):
+                    # Last dispatch step of each season:
+                    #   s=1-4: i=71 → writes dynamics for SOC[72]
+                    #   s=5:   i=23 → writes dynamics for SOC[24]
+                    # Terminal bound on SOC[i+1] is enforced by cSOCterm.
+                    SOCpre = model.SOC[b, g, y, s, i]
+                    return model.SOC[b, g, y, s, i + 1] == SOCpre + (model.rte_eff[g] * model.Pcha[b, g, y, s, i] - model.Pdis[b, g, y, s, i]) * delta
                 else:
                     SOCpre = model.SOC[b, g, y, s, i - 1]
                     return model.SOC[b, g, y, s, i] == SOCpre + (model.rte_eff[g] * model.Pcha[b, g, y, s, i] - model.Pdis[b, g, y, s, i]) * delta
@@ -621,7 +627,9 @@ class ExplanConstraints:
                         reset = self.terminal_level
                     return model.SOC[b, g, y, s, i] == reset * model.Store[b, g, y]
                 elif (i + 1) % 24 == 0:
-                    return model.SOC[b, g, y, s, i] >= self.terminal_level * model.Store[b, g, y]
+                    SOCpre = model.SOC[b, g, y, s, i]
+                    return model.SOC[b, g, y, s, i + 1] == SOCpre + (model.rte_eff[g] * model.Pcha[b, g, y, s, i] - model.Pdis[b, g, y, s, i]) * delta
+                    #return model.SOC[b, g, y, s, i] >= self.terminal_level * model.Store[b, g, y]
                 else:
                     SOCpre = model.SOC[b, g, y, s, i - 1]
                     return model.SOC[b, g, y, s, i] == SOCpre + (model.rte_eff[g] * model.Pcha[b, g, y, s, i] - model.Pdis[b, g, y, s, i]) * delta
@@ -718,7 +726,32 @@ class ExplanConstraints:
 
         return pm.Constraint.Skip
 
+    def cSOCterm(self, model, b, g, y, s):
+        '''
+        Terminal SOC lower bound for Repr_3Days_Season and Repr_3Days_Season_Linked.
 
+        Enforces SOC[b,g,y,s,M_term] >= terminal_level * Store[b,g,y] where
+        M_term is the terminal SOC step for each season:
+            s=1-4: M_term = M = 72
+            s=5  : M_term = 24  (peak day)
+
+        This variable exists in soc_s_i but not in S_I. It cannot be constrained
+        inside cSOC_old (which is indexed over S_I), so it is handled here as a
+        separate constraint indexed over B_G_sto x Y x S.
+
+        Only active for Repr_3Days_Season and Repr_3Days_Season_Linked blocks.
+        '''
+        if (b, g) not in self.storage_tuple:
+            return pm.Constraint.Skip
+
+        block = self._block
+        if block not in ('repr_3days_season', 'repr_3days_season_linked'):
+            return pm.Constraint.Skip
+
+        M_term = 24 if s == 5 else self.data_handler.M
+
+        return model.SOC[b, g, y, s, M_term] >= self.terminal_level * model.Store[b, g, y]
+    
     def cSOCinter(self, model, b, g, y, s):
         """Cross-season SOC carry-forward for Repr_3Days_Season_Linked.
 
