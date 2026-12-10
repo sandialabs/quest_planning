@@ -60,6 +60,7 @@ setup(
         "PyUtilib==6.0.0",
         "pyYAML==6.0.1",
         "requests==2.31.0",
+        "scikit-learn>=1.3",
         "shiboken6==6.5.2",
         "six==1.16.0",
         "tzdata==2024.1",
