@@ -41,7 +41,7 @@ setup(
         "MarkupSafe==2.1.5",
         "matplotlib==3.8.3",
         "narwhals==1.39.0",
-        "networkx==3.2.1",
+        "networkx==3.4.1",
         "nose==1.3.7",
         "numpy==1.26.4",
         "openpyxl==3.1.2",
