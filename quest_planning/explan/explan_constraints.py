@@ -201,22 +201,38 @@ class ExplanConstraints:
         Define the energy storage constraints of the optimization model
         '''
         model.cSOC_old = pm.Constraint(model.B_G_sto, model.Y, model.S_I, rule=self.cSOC_old)
+        # Boundary resets and non-LDES end-of-day upper bound.  Active only for
+        # Repr_3Days_Season / Repr_3Days_Season_Linked; all other blocks return
+        # Skip and keep their resets inside cSOC_old.
+        model.cSOCreset = pm.Constraint(
+            model.B_G_sto, model.Y, model.S_I, rule=self.cSOCreset)
+        model.cSOCeodmax = pm.Constraint(
+            model.B_G_sto, model.Y, model.S_I, rule=self.cSOCeodmax)
         model.cSOCterm = pm.Constraint(model.B_G_sto, model.Y, model.S,   rule=self.cSOCterm)
-        
-        # Cross-season SOC linking for Repr_3Days_Season_Linked.
-        # cSOCinter: SOC_inter[b,g,y,s] = SOC[b,g,y,s,M]  (carry end-of-season SOC forward)
-        # This is registered only when the linked block is active; the SOC_inter variable
-        # and S_inter set are only declared in that case (see explan_optimizer.py).
+
+        # Cross-season SOC linking for Repr_3Days_Season_Linked (LDES only).
+        # The SOC_inter variable and S_inter set are only declared in that case
+        # (see explan_optimizer.py).
         if self.data_handler.block_selection.lower() == 'Repr_3Days_Season_Linked'.lower():
             model.cSOCinter = pm.Constraint(
                 model.B_G_ldes, model.Y, model.S_inter, rule=self.cSOCinter)
-        
+            model.cSOCannual = pm.Constraint(
+                model.B_G_ldes, model.Y, rule=self.cSOCannual)
+            model.cSOCmaxLast = pm.Constraint(
+                model.B_G_ldes, model.Y, model.soc_s_i, rule=self.cSOCmaxLast)
+            model.cSOCminLast = pm.Constraint(
+                model.B_G_ldes, model.Y, model.soc_s_i, rule=self.cSOCminLast)
+
+        # SOC bounds.  Repr_3Days blocks bound every SOC index including the
+        # terminal index i = M_s (Issue 2); other blocks keep S_I unchanged.
+        _soc_idx = model.soc_s_i if self._block in (
+            'repr_3days_season', 'repr_3days_season_linked') else model.S_I
         model.cChDsch = pm.Constraint(
             model.B_G_sto, model.Y, model.S_I, rule=self.cChDsch)
         model.cSOCmax = pm.Constraint(
-            model.B_G_sto, model.Y, model.S_I, rule=self.cSOCmax)
+            model.B_G_sto, model.Y, _soc_idx, rule=self.cSOCmax)
         model.cSOCmin = pm.Constraint(
-            model.B_G_sto, model.Y, model.S_I, rule=self.cSOCmin)
+            model.B_G_sto, model.Y, _soc_idx, rule=self.cSOCmin)
         model.cStoremax = pm.Constraint(
             model.B_G_sto, model.Y, rule=self.cStoremax)
         model.cStoremin = pm.Constraint(
@@ -292,6 +308,9 @@ class ExplanConstraints:
             model.B_G_solar_can, model.Y, model.S_I, rule=self.cPVCand)
         model.cWindExist = pm.Constraint(
             model.B_G_wind_ex, model.Y, model.S_I, rule=self.cWindExist)
+        # Existing hydro, profile-driven (empty set when the dataset has no hydro.csv).
+        model.cHydroExist = pm.Constraint(
+            model.B_G_hydro_ex, model.Y, model.S_I, rule=self.cHydroExist)
         # Use sparse B_G_wind_can set instead of full B × G Cartesian product.
         # For 200 buses × 500 generators the full product yields 100 000 index
         # tuples per (y,s,i); B_G_wind_can contains only the ~20–50 actual
@@ -599,85 +618,23 @@ class ExplanConstraints:
                     SOCpre = model.SOC[b, g, y, s, i - 1]
                     return model.SOC[b, g, y, s, i] == SOCpre + (model.rte_eff[g] * model.Pcha[b, g, y, s, i] - model.Pdis[b, g, y, s, i]) * delta
 
-        elif block == 'repr_3days_season':
-            delta = 1
-            if (b, g) in model.B_G_ldes:
-                if i == 0:
-                    # Every year's first season (s=1) starts at ini_level (no free energy).
-                    # All other season-starts (s=2,3,4,5) use terminal_level.
-                    reset = self.ini_level if s == 1 else self.terminal_level
-                    return model.SOC[b, g, y, s, i] == reset * model.Store[b, g, y]
-                elif (i + 1) == self.data_handler.M or (s == 5 and i == 23):
-                    # Last dispatch step of each season:
-                    #   s=1-4: i=71 → writes dynamics for SOC[72]
-                    #   s=5:   i=23 → writes dynamics for SOC[24]
-                    # Terminal bound on SOC[i+1] is enforced by cSOCterm.
-                    SOCpre = model.SOC[b, g, y, s, i]
-                    return model.SOC[b, g, y, s, i + 1] == SOCpre + (model.rte_eff[g] * model.Pcha[b, g, y, s, i] - model.Pdis[b, g, y, s, i]) * delta
-                else:
-                    SOCpre = model.SOC[b, g, y, s, i - 1]
-                    return model.SOC[b, g, y, s, i] == SOCpre + (model.rte_eff[g] * model.Pcha[b, g, y, s, i] - model.Pdis[b, g, y, s, i]) * delta
-            else:
-                if i % 24 == 0:
-                    # First day of each year (i=0, s=1) → ini_level;
-                    # all other day-starts → terminal_level.
-                    if i == 0 and s == 1:
-                        reset = self.ini_level
-                    else:
-                        reset = self.terminal_level
-                    return model.SOC[b, g, y, s, i] == reset * model.Store[b, g, y]
-                elif (i + 1) % 24 == 0:
-                    SOCpre = model.SOC[b, g, y, s, i]
-                    return model.SOC[b, g, y, s, i + 1] == SOCpre + (model.rte_eff[g] * model.Pcha[b, g, y, s, i] - model.Pdis[b, g, y, s, i]) * delta
-                    #return model.SOC[b, g, y, s, i] >= self.terminal_level * model.Store[b, g, y]
-                else:
-                    SOCpre = model.SOC[b, g, y, s, i - 1]
-                    return model.SOC[b, g, y, s, i] == SOCpre + (model.rte_eff[g] * model.Pcha[b, g, y, s, i] - model.Pdis[b, g, y, s, i]) * delta
-
-        elif block == 'repr_3days_season_linked':
-            # Repr_3Days_Season_Linked: same as repr_3days_season for non-LDES storage
-            # (daily SOC reset).  For LDES storage, the SOC at the start of each
-            # season s > 1 is set to SOC_inter[s-1] rather than ini_level, allowing
-            # energy to be carried across seasonal boundaries (seasonal arbitrage).
-            # The SOC_inter carry-forward is enforced by the separate cSOCinter constraint.
-            delta = 1
-            if (b, g) in model.B_G_ldes:
-                if i == 0 and s == 1:
-                    # Every year's first season starts at ini_level (no free energy).
-                    return model.SOC[b, g, y, s, i] == self.ini_level * model.Store[b, g, y]
-                elif i == 0 and s in (2, 3, 4):
-                    # Seasons 2-4: start from the inter-season carry variable
-                    return model.SOC[b, g, y, s, i] == model.SOC_inter[b, g, y, s - 1]
-                elif i == 0 and s == 5:
-                    # Peak day (season 5): independent single-day block.
-                    # Uses terminal_level since it is not the first season.
-                    return model.SOC[b, g, y, s, i] == self.terminal_level * model.Store[b, g, y]
-                elif i == self.data_handler.M:
-                    # Terminal condition: last step of season 4 must be >= terminal_level
-                    # (not applied to seasons 1-3 since those feed into SOC_inter)
-                    if s == 4:
-                        return model.SOC[b, g, y, s, i] >= self.terminal_level * model.Store[b, g, y]
-                    else:
-                        return pm.Constraint.Skip
-                elif (i + 1) % 24 == 0 and s == 5:
-                    # Peak day terminal step (i=23): lower bound, mirrors non-LDES treatment
-                    return model.SOC[b, g, y, s, i] >= self.terminal_level * model.Store[b, g, y]
-                else:
-                    SOCpre = model.SOC[b, g, y, s, i - 1]
-                    return model.SOC[b, g, y, s, i] == SOCpre + (model.rte_eff[g] * model.Pcha[b, g, y, s, i] - model.Pdis[b, g, y, s, i]) * delta
-            else:
-                # Non-LDES: daily reset; ini_level at first day of each year (i=0, s=1).
-                if i % 24 == 0:
-                    if i == 0 and s == 1:
-                        reset = self.ini_level
-                    else:
-                        reset = self.terminal_level
-                    return model.SOC[b, g, y, s, i] == reset * model.Store[b, g, y]
-                elif (i + 1) % 24 == 0:
-                    return model.SOC[b, g, y, s, i] >= self.terminal_level * model.Store[b, g, y]
-                else:
-                    SOCpre = model.SOC[b, g, y, s, i - 1]
-                    return model.SOC[b, g, y, s, i] == SOCpre + (model.rte_eff[g] * model.Pcha[b, g, y, s, i] - model.Pdis[b, g, y, s, i]) * delta
+        elif block in ('repr_3days_season', 'repr_3days_season_linked'):
+            # Uniform convention: SOC[s,i] is the SOC at the START of hour i.
+            #     SOC[s,i+1] = SOC[s,i] + rte * Pcha[s,i] - Pdis[s,i]     (dt = 1 h)
+            # Every (s,i) in S_I writes exactly one dynamics relation, so every
+            # hour's flow is counted exactly once.  Boundary resets are in
+            # cSOCreset, terminal bounds in cSOCterm, cross-season linking in
+            # cSOCinter / cSOCannual.
+            M_s = 24 if s == 5 else self.data_handler.M
+            flow = model.rte_eff[g] * model.Pcha[b, g, y, s, i] - model.Pdis[b, g, y, s, i]
+            if ((b, g) not in model.B_G_ldes
+                    and (i + 1) % 24 == 0 and (i + 1) < M_s):
+                # Non-LDES intermediate day-end (i = 23, 47 in s = 1-4).
+                # SOC[i+1] is the next day's reset, so the end-of-day energy is
+                # an expression:  SOC[i] + flow >= terminal_level * Store.
+                # Any surplus above the next day's reset level is lost.
+                return model.SOC[b, g, y, s, i] + flow >= self.terminal_level * model.Store[b, g, y]
+            return model.SOC[b, g, y, s, i + 1] == model.SOC[b, g, y, s, i] + flow
 
         elif block == 'seasonal_blocks':
             if (b, g) in model.B_G_ldes:
@@ -726,47 +683,146 @@ class ExplanConstraints:
 
         return pm.Constraint.Skip
 
-    def cSOCterm(self, model, b, g, y, s):
+    def cSOCreset(self, model, b, g, y, s, i):
         '''
-        Terminal SOC lower bound for Repr_3Days_Season and Repr_3Days_Season_Linked.
+        SOC boundary resets for Repr_3Days_Season and Repr_3Days_Season_Linked.
 
-        Enforces SOC[b,g,y,s,M_term] >= terminal_level * Store[b,g,y] where
-        M_term is the terminal SOC step for each season:
-            s=1-4: M_term = M = 72
-            s=5  : M_term = 24  (peak day)
+        Non-LDES (daily balance), at every day start i = 24d:
+            SOC[s,24d] = L * Store,  L = ini_level if (s=1, d=0) else terminal_level
+        LDES, at i = 0:
+            Repr_3Days_Season:         SOC[s,0] = (ini_level if s=1 else terminal_level) * Store
+            Repr_3Days_Season_Linked:  SOC[1,0] = ini_level * Store
+                                       SOC[s,0] = SOC_inter[s-1]           s = 2,3,4
+                                       SOC[5,0] = terminal_level * Store   (peak day)
 
-        This variable exists in soc_s_i but not in S_I. It cannot be constrained
-        inside cSOC_old (which is indexed over S_I), so it is handled here as a
-        separate constraint indexed over B_G_sto x Y x S.
-
-        Only active for Repr_3Days_Season and Repr_3Days_Season_Linked blocks.
+        Indexed over B_G_sto x Y x S_I.  Other blocks return Skip (their
+        resets remain inside cSOC_old).
         '''
         if (b, g) not in self.storage_tuple:
             return pm.Constraint.Skip
-
         block = self._block
         if block not in ('repr_3days_season', 'repr_3days_season_linked'):
             return pm.Constraint.Skip
 
-        M_term = 24 if s == 5 else self.data_handler.M
+        if (b, g) in model.B_G_ldes:
+            if i != 0:
+                return pm.Constraint.Skip
+            if block == 'repr_3days_season_linked' and s in (2, 3, 4):
+                return model.SOC[b, g, y, s, 0] == model.SOC_inter[b, g, y, s - 1]
+            level = self.ini_level if s == 1 else self.terminal_level
+            return model.SOC[b, g, y, s, 0] == level * model.Store[b, g, y]
 
-        return model.SOC[b, g, y, s, M_term] >= self.terminal_level * model.Store[b, g, y]
-    
+        if i % 24 != 0:
+            return pm.Constraint.Skip
+        level = self.ini_level if (s == 1 and i == 0) else self.terminal_level
+        return model.SOC[b, g, y, s, i] == level * model.Store[b, g, y]
+
+    def cSOCeodmax(self, model, b, g, y, s, i):
+        '''
+        Upper bound on non-LDES end-of-day energy at intermediate day-ends
+        (i = 23, 47 in seasons 1-4), where no SOC variable holds the
+        end-of-day state:
+
+            SOC[s,i] + rte*Pcha[s,i] - Pdis[s,i] <= soc_max * Store
+
+        The last day of each block is bounded through SOC[s,M_s] by cSOCmax.
+        Indexed over B_G_sto x Y x S_I; repr_3days blocks only.
+        '''
+        if (b, g) not in self.storage_tuple or (b, g) in model.B_G_ldes:
+            return pm.Constraint.Skip
+        if self._block not in ('repr_3days_season', 'repr_3days_season_linked'):
+            return pm.Constraint.Skip
+        M_s = 24 if s == 5 else self.data_handler.M
+        if not ((i + 1) % 24 == 0 and (i + 1) < M_s):
+            return pm.Constraint.Skip
+        flow = model.rte_eff[g] * model.Pcha[b, g, y, s, i] - model.Pdis[b, g, y, s, i]
+        return model.SOC[b, g, y, s, i] + flow <= float(self.data_handler.soc_max) * model.Store[b, g, y]
+
+    def cSOCterm(self, model, b, g, y, s):
+        '''
+        Terminal SOC lower bound for the last hour of each block:
+
+            SOC[s,M_s] >= terminal_level * Store,   M_s = M = 72 (s=1-4), 24 (s=5)
+
+        Applies to non-LDES in both repr_3days blocks, LDES in
+        Repr_3Days_Season, and the LDES peak day in Repr_3Days_Season_Linked.
+        Linked LDES seasons 1-4 are skipped: their end state enters SOC_inter
+        (cSOCinter) and the year-end bound is cSOCannual.  No dynamics are
+        written here (SOC[M_s] is defined by cSOC_old).
+
+        Indexed over B_G_sto x Y x S.
+        '''
+        if (b, g) not in self.storage_tuple:
+            return pm.Constraint.Skip
+        block = self._block
+        if block not in ('repr_3days_season', 'repr_3days_season_linked'):
+            return pm.Constraint.Skip
+        if (block == 'repr_3days_season_linked'
+                and (b, g) in model.B_G_ldes and s in (1, 2, 3, 4)):
+            return pm.Constraint.Skip
+        M_s = 24 if s == 5 else self.data_handler.M
+        return model.SOC[b, g, y, s, M_s] >= self.terminal_level * model.Store[b, g, y]
+
     def cSOCinter(self, model, b, g, y, s):
-        """Cross-season SOC carry-forward for Repr_3Days_Season_Linked.
+        """End-of-season SOC for Repr_3Days_Season_Linked (LDES, s = 1..4).
 
-        Enforces that the inter-season carry variable equals the state of charge
-        at the final time step of season ``s``:
+        The representative 72-h block of season s is repeated n_s times
+        (n_s = season_time_weight[s, .], the same weight applied to dispatch
+        costs).  SOC after the last repetition is
 
-            SOC_inter[b, g, y, s] == SOC[b, g, y, s, M]
+            SOC_inter[b, g, y, s] == SOC[s,0] + n_s * (SOC[s,M] - SOC[s,0])
 
-        This variable is then used in cSOC_old to initialise SOC at the start of
-        season s+1 (for LDES storage only).
+        SOC_inter[s] initialises season s+1 (cSOCreset) for s = 1..3 and is
+        the end-of-year SOC for s = 4 (cSOCannual).
 
-        Indexed over: B_G_ldes × Y × S_inter  where S_inter = {1, 2, 3}.
+        Indexed over: B_G_ldes x Y x S_inter, S_inter = {1, 2, 3, 4}.
         Only registered when block_selection == 'Repr_3Days_Season_Linked'.
         """
-        return model.SOC_inter[b, g, y, s] == model.SOC[b, g, y, s, self.data_handler.M]
+        n_s = pm.value(model.season_time_weight[s, 0])
+        M = self.data_handler.M
+        return model.SOC_inter[b, g, y, s] == model.SOC[b, g, y, s, 0] + n_s * (
+            model.SOC[b, g, y, s, M] - model.SOC[b, g, y, s, 0])
+
+    def cSOCannual(self, model, b, g, y):
+        """Annual LDES balance for Repr_3Days_Season_Linked.
+
+        SOC[1,0] = ini_level * Store is fixed by cSOCreset.  The end-of-year
+        SOC must satisfy
+
+            SOC_inter[b, g, y, 4] >= terminal_level * Store[b, g, y]
+
+        With ini_level == terminal_level this is "end >= start".
+        Indexed over B_G_ldes x Y.
+        """
+        return model.SOC_inter[b, g, y, 4] >= self.terminal_level * model.Store[b, g, y]
+
+    def _soc_last_rep(self, model, b, g, y, s, i):
+        """SOC at hour i of the LAST repetition of block s:
+        SOC[s,i] + (n_s - 1) * (SOC[s,M] - SOC[s,0])."""
+        n_s = pm.value(model.season_time_weight[s, 0])
+        M = self.data_handler.M
+        return model.SOC[b, g, y, s, i] + (n_s - 1) * (
+            model.SOC[b, g, y, s, M] - model.SOC[b, g, y, s, 0])
+
+    def cSOCmaxLast(self, model, b, g, y, s, i):
+        """Upper SOC bound on the last repetition of block s (linked LDES, s = 1..4).
+
+        SOC is linear in the repetition index, so bounding the first
+        repetition (cSOCmax) and the last (this rule) bounds all of them.
+        Indexed over B_G_ldes x Y x soc_s_i; season 5 is skipped.
+        """
+        if s == 5:
+            return pm.Constraint.Skip
+        return self._soc_last_rep(model, b, g, y, s, i) <= float(self.data_handler.soc_max) * model.Store[b, g, y]
+
+    def cSOCminLast(self, model, b, g, y, s, i):
+        """Lower SOC bound on the last repetition of block s (linked LDES, s = 1..4).
+
+        Indexed over B_G_ldes x Y x soc_s_i; season 5 is skipped.
+        """
+        if s == 5:
+            return pm.Constraint.Skip
+        return self._soc_last_rep(model, b, g, y, s, i) >= float(self.data_handler.soc_min) * model.Store[b, g, y]
 
 
     def cChDsch(self, model, b, g, y, s, i):
@@ -1114,6 +1170,27 @@ class ExplanConstraints:
         else:
             return pm.Constraint.Skip
 
+    def cHydroExist(self, model, b, g, y, s, i):
+        '''
+        Existing hydro dispatch (run-of-river).
+
+        hydro_ex[b,g,y,s,i] is the hourly hydro availability (MW at nameplate
+        P_cap[g]) from hydro.csv, mapped to the same representative periods as
+        the existing solar/wind profiles.  It is scaled by P_cap_total/P_cap so
+        that retirements (RetYr/RetCap in gen.csv) remove the generation:
+
+            P_gen = hydro_ex * P_cap_total / P_cap - Curt
+
+        Curt follows the same convention as cWindExist / cPVExist.
+        Indexed over B_G_hydro_ex x Y x S_I (empty when there is no hydro.csv).
+        '''
+        cap = float(pm.value(model.P_cap[g]))
+        if cap <= 0:
+            return model.P_gen[b, g, y, s, i] == 0
+        return model.P_gen[b, g, y, s, i] == (
+            model.hydro_ex[b, g, y, s, i] * model.P_cap_total[b, g, y] / cap
+            - model.Curt[b, g, y, s, i])
+
     def cWindCan(self, model, b, g, y, s, i):
         '''
         Candidate Wind generator dispatch
@@ -1147,8 +1224,8 @@ class ExplanConstraints:
         '''
         Annual renewable generation calculation
         '''
-
-        return model.ren_gen[b, g, y] == sum(model.season_time_weight[s,i]*(model.P_gen[b, g, y, s, i]-model.Curt[b, g, y, s, i])
+        #-model.Curt[b, g, y, s, i])
+        return model.ren_gen[b, g, y] == sum(model.season_time_weight[s,i]*(model.P_gen[b, g, y, s, i])
                                              for (s, i) in model.S_I)
 
 
@@ -1289,7 +1366,7 @@ class ExplanConstraints:
                 sum(model.P_gen[b, g, y, s, i] for g in grid_gen_nums)
                 + sum(model.Pdis[b, g, y, s, i] - model.Pcha[b, g, y, s, i]
                       for g in grid_sto_nums)
-                - sum(model.Curt[b, g, y, s, i] for g in grid_ren_nums)
+                #- sum(model.Curt[b, g, y, s, i] for g in grid_ren_nums)
                 + sum(model.PF[l, y, s, i] for l in in_branches)
                 - sum(model.PF[l, y, s, i] for l in out_branches)
                 == model.load_full[b, y, s, i] + ll_term - model.LNS[b, y, s, i]
@@ -1299,7 +1376,7 @@ class ExplanConstraints:
                 sum(model.P_gen[b, g, y, s, i] for g in gen_nums)
                 + sum(model.Pdis[b, g, y, s, i] - model.Pcha[b, g, y, s, i]
                       for g in gen_sto_nums)
-                - sum(model.Curt[b, g, y, s, i] for g in gen_ren_nums)
+                #- sum(model.Curt[b, g, y, s, i] for g in gen_ren_nums)
                 + sum(model.PF[l, y, s, i] for l in in_branches)
                 - sum(model.PF[l, y, s, i] for l in out_branches)
                 == model.load_full[b, y, s, i] - model.LNS[b, y, s, i]
@@ -1317,8 +1394,8 @@ class ExplanConstraints:
         gen_sto_nums = np.intersect1d(
             gen_nums, self.data_handler.tech_nums['storage'])
 
-        return sum(model.P_gen[b, g, y, s, i] for (b,g) in model.B_G) + sum(model.Pdis[b, g, y, s, i]-model.Pcha[b, g, y, s, i] for (b,g) in model.B_G_sto) - sum(model.Curt[b, g, y, s, i] for (b,g) in model.B_G_ren) == sum(model.load_full[b, y, s, i] - model.LNS[b, y, s, i] for b in model.B)
-
+        return sum(model.P_gen[b, g, y, s, i] for (b,g) in model.B_G) + sum(model.Pdis[b, g, y, s, i]-model.Pcha[b, g, y, s, i] for (b,g) in model.B_G_sto) == sum(model.load_full[b, y, s, i] - model.LNS[b, y, s, i] for b in model.B)
+        #- sum(model.Curt[b, g, y, s, i] for (b,g) in model.B_G_ren)
         
     def cLNSMax(self, model, b, y, s, i):
         '''

@@ -1285,6 +1285,17 @@ class ExplanDataHandler():
         """
         print("Import data from Excel")
         #Load csv data
+        # Optional existing-hydro profile (hydro.csv).  Loaded only when the file
+        # exists so datasets without it are unaffected.  Appended/removed in place
+        # (always the last entry) so data_ls.index references held elsewhere stay valid.
+        self.has_hydro_profile = os.path.exists(os.path.join(self.data_dir, 'hydro.csv'))
+        if not isinstance(self.data_ls, list):
+            self.data_ls = list(self.data_ls)
+            self.index = self.data_ls.index
+        if self.has_hydro_profile and 'hydro' not in self.data_ls:
+            self.data_ls.append('hydro')
+        elif not self.has_hydro_profile and 'hydro' in self.data_ls:
+            self.data_ls.remove('hydro')
         self.load_data = {self.index(key): pd.read_csv(self.data_dir + f"/{key}.csv") for key in self.data_ls}
        
         #Set scalars and index        
@@ -1327,6 +1338,19 @@ class ExplanDataHandler():
             'large_load_ng':  ['Gas_LL_Cand'],
         }
 
+        # Existing hydro: profile-driven run-of-river dispatch (cHydroExist) when
+        # hydro.csv is present; otherwise legacy behaviour (Hydro in 'thermal',
+        # bounded only by nameplate, no energy limit).
+        if getattr(self, 'has_hydro_profile', False):
+            self.tech_categories['thermal'] = [
+                t for t in self.tech_categories['thermal'] if t != 'Hydro']
+            self.tech_categories['hydro_ex'] = ['Hydro']
+        else:
+            self.tech_categories['hydro_ex'] = []
+            if (df['Tech'] == 'Hydro').any():
+                logging.warning('No hydro.csv in dataset: existing Hydro is modelled as '
+                                'thermal (nameplate-bounded, no energy limit).')
+
         # Initialize dictionary to hold generator numbers
         tech_nums = {}
 
@@ -1365,6 +1389,7 @@ class ExplanDataHandler():
         self.bus_upv_ex_num = get_bus_nums('upv_ex')
         self.bus_solar_can_num = get_bus_nums('upv_can')
         self.bus_wind_ex_num = get_bus_nums('wind_ex')
+        self.bus_hydro_ex_num = get_bus_nums('hydro_ex')
         self.bus_wind_can_num = get_bus_nums('wind_can')
         self.bus_es_can_num = get_bus_nums('storage_cand')
         self.bus_ll_ng_num  = get_bus_nums('large_load_ng')
@@ -3002,6 +3027,9 @@ class ExplanDataHandler():
         elif tech_type == 'wind_can':
             index = 'wind_cand'
             bus_nums = self.bus_wind_can_num
+        elif tech_type == 'hydro_ex':
+            index = 'hydro'
+            bus_nums = self.bus_hydro_ex_num
         else:
             logging.error(
                 "Invalid renewable generator type: {error}".format(tech_type))
@@ -3009,6 +3037,16 @@ class ExplanDataHandler():
         ren_df = self.load_data[self.index(index)]
         
         tech_nums = self.tech_nums[tech_type]
+        if tech_type == 'hydro_ex':
+            # Profile columns are matched to generators by position (as for
+            # solar/wind), so require hydro.csv columns == Hydro Gen_nums in
+            # gen.csv order.
+            _cols = [str(c) for c in ren_df.columns[3:3 + len(tech_nums)]]
+            _expected = [str(int(_g)) for _g in tech_nums]
+            if _cols != _expected:
+                raise ValueError(
+                    f'hydro.csv columns {_cols} do not match Hydro Gen_nums {_expected} '
+                    '(gen.csv order). Rebuild with build_hydro_profile.py.')
         block_selection = self.block_selection
         years = self.years  
         ren_df['datetime'] = pd.to_datetime(ren_df['datetime'], format='mixed')#, infer_datetime_format=True

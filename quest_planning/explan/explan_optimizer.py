@@ -123,6 +123,8 @@ class ExplanOptimizer(Optimizer):
         
         solar_ex_dict = self.data_handler.ren_profile_par_adj('upv_ex')
         wind_ex_dict = self.data_handler.ren_profile_par_adj('wind_ex')
+        hydro_ex_dict = (self.data_handler.ren_profile_par_adj('hydro_ex')
+                         if getattr(self.data_handler, 'has_hydro_profile', False) else {})
         solar_can_dict = self.data_handler.ren_profile_par_adj('upv_can')
         wind_can_dict = self.data_handler.ren_profile_par_adj('wind_can')
         par_index_labels = {}
@@ -172,6 +174,13 @@ class ExplanOptimizer(Optimizer):
             model.B, model.G, model.Y, model.S_I, initialize=wind_ex_dict)
         par_index_labels['wind_ex'] = [
             'b', 'g', 'y', 's', 'i']
+        #Existing hydro (run-of-river availability, MW at nameplate; see cHydroExist).
+        # Empty when the dataset has no hydro.csv; not exported in that case.
+        model.hydro_ex = pm.Param(
+            model.B, model.G, model.Y, model.S_I, initialize=hydro_ex_dict)
+        if hydro_ex_dict:
+            par_index_labels['hydro_ex'] = [
+                'b', 'g', 'y', 's', 'i']
 
         # Candidate renewable profiles
         model.solar_can_cf = pm.Param(model.B, model.G, model.Y,
@@ -1063,13 +1072,15 @@ class ExplanOptimizer(Optimizer):
 
         # Cross-season SOC carry-forward variable for Repr_3Days_Season_Linked.
         # SOC_inter[b,g,y,s] holds the state of charge at the END of season s
-        # (i.e. SOC[b,g,y,s,M]) so it can be passed to the START of season s+1.
-        # Only declared for LDES storage and seasons 1-4 (the inter-season transitions
-        # are between seasons 1→2, 2→3, 3→4; season 4→5 is not linked because
-        # season 5 is the single peak day, treated independently).
-        # Indexed over S_inter = {1, 2, 3} (season from which energy is carried).
+        # after all n_s repetitions of the representative block:
+        #     SOC_inter[s] = SOC[s,0] + n_s * (SOC[s,M] - SOC[s,0])
+        # (n_s = season_time_weight[s, .]; see ExplanConstraints.cSOCinter).
+        # SOC_inter[s] initialises season s+1 (s = 1..3); SOC_inter[4] is the
+        # end-of-year SOC used for the annual balance (cSOCannual).  Season 5
+        # (peak day) is an independent block and is not part of the chain.
+        # Only declared for LDES storage.
         if self.data_handler.block_selection.lower() == 'Repr_3Days_Season_Linked'.lower():
-            model.S_inter = pm.Set(initialize=[1, 2, 3])
+            model.S_inter = pm.Set(initialize=[1, 2, 3, 4])
             model.SOC_inter = pm.Var(
                 model.B_G_ldes, model.Y, model.S_inter,
                 domain=pm.NonNegativeReals)
@@ -1602,6 +1613,13 @@ class ExplanOptimizer(Optimizer):
             zip(B_G_wind_ex_df['Bus_num'].values,
                 B_G_wind_ex_df['Gen_num'].values)))
 
+        # Existing hydro (hydro_ex) generators — for cHydroExist (empty if no hydro.csv)
+        B_G_hydro_ex_df = bus_gen_num.loc[bus_gen_num['Gen_num'].isin(
+            tech_nums['hydro_ex'])]
+        model.B_G_hydro_ex = pm.Set(dimen=2, initialize=tuple(
+            zip(B_G_hydro_ex_df['Bus_num'].values,
+                B_G_hydro_ex_df['Gen_num'].values)))
+
         # Solar candidate (upv_can) generators only — for cPVCand
         B_G_solar_can_df = bus_gen_num.loc[bus_gen_num['Gen_num'].isin(
             tech_nums['upv_can'])]
@@ -1819,14 +1837,15 @@ class ExplanOptimizer(Optimizer):
         for v in instance.component_objects(pm.Var, active=True):
             # str(v))  # str(v))
             varobject = getattr(instance, str(v))
-            keys = list(varobject.extract_values().keys())
+            extracted = varobject.extract_values()
+            keys = list(extracted.keys())
             names = self.var_index_labels[str(v)]
             if type(keys[0]) is tuple:
                 index = pd.MultiIndex.from_tuples(
                     keys, names=names)
             else:
                 index = keys
-            data = list(varobject.extract_values().values())
+            data = list(extracted.values())
             # Set data and drop nans from results
             varF = pd.DataFrame(
                 data=data, index=index).dropna()
@@ -1841,7 +1860,8 @@ class ExplanOptimizer(Optimizer):
             if str(p) not in self.par_index_labels:
                 continue
             parobject = getattr(instance, str(p))
-            keys = list(parobject.extract_values().keys())
+            extracted = parobject.extract_values()
+            keys = list(extracted.keys())
             #print(parobject)
             #print(keys)
             if type(keys[0]) is tuple and keys[0] is not None:
@@ -1849,15 +1869,15 @@ class ExplanOptimizer(Optimizer):
                 index = pd.MultiIndex.from_tuples(
                     keys, names=names)
                 parF = pd.DataFrame(
-                    index=index, data=parobject.extract_values().values())
+                    index=index, data=extracted.values())
             elif keys[0] is not None:
                 names = self.par_index_labels[str(
                     p)][0]
                 index = pd.Index(keys, name=names)
                 parF = pd.DataFrame(
-                    index=index, data=parobject.extract_values().values())
+                    index=index, data=extracted.values())
             else:
-                parF = parobject.extract_values().values()
+                parF = extracted.values()
 
             all_pars[str(p)] = parF
 
