@@ -60,7 +60,7 @@ Key features of the QuESt Planning tool include:
 <a id="getting-started"></a>
 
 ### Prerequisites
-- Python 3.11
+- Python 3.11 or 3.12 (3.13+ not yet supported, some pinned dependencies have no wheels for it)
 
 ### Solver Installation
 
@@ -90,6 +90,10 @@ Ensure an optimization solver is installed on your machine. For best performance
    - On Windows:
      ```bash
      .\venv\Scripts\activate
+     ```
+   - On Linux/Mac:
+     ```bash
+     source venv/bin/activate
      ```
 
 ### Cloning the Repository and Installing Dependencies
@@ -538,6 +542,10 @@ To initiate an advanced simulation, users can execute the `explan_simulation.py`
    - On Windows:
      ```bash
      .\venv\Scripts\activate
+     ```
+   - On Linux/Mac:
+     ```bash
+     source venv/bin/activate
      ```
 
 ##### 2. Navigate to the QuESt Planning Directory: 

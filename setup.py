@@ -2,7 +2,7 @@ from setuptools import setup, find_packages
 
 DISTNAME = "quest_planning"
 VERSION = "2.0.0"
-PYTHON_REQUIRES = ">=3.6"#, <3.11"
+PYTHON_REQUIRES = ">=3.11"
 DESCRIPTION = "Sandia National Laboratories Energy Storage Application Platform"
 LONG_DESCRIPTION = open("README.md").read()
 AUTHOR = "Sandia National Laboratories"
@@ -41,8 +41,7 @@ setup(
         "MarkupSafe==2.1.5",
         "matplotlib==3.8.3",
         "narwhals==1.39.0",
-        "networkx==3.2.1",
-        "nose==1.3.7",
+        "networkx==3.4.1",
         "numpy==1.26.4",
         "openpyxl==3.1.2",
         "packaging==24.0",
@@ -52,15 +51,16 @@ setup(
         "ply==3.11",
         "Pyomo==6.7.1",
         "pyparsing==3.1.2",
-        "PySide6==6.5.2",
-        "PySide6-Addons==6.5.2",
-        "PySide6-Essentials==6.5.2",
+        "PySide6>=6.5.2",
+        "PySide6-Addons>=6.5.2",
+        "PySide6-Essentials>=6.5.2",
         "python-dateutil==2.9.0.post0",
         "pytz==2024.1",
         "PyUtilib==6.0.0",
         "pyYAML==6.0.1",
         "requests==2.31.0",
-        "shiboken6==6.5.2",
+        "scikit-learn>=1.3",
+        "shiboken6>=6.5.2",
         "six==1.16.0",
         "tzdata==2024.1",
         "urllib3==2.2.1",
