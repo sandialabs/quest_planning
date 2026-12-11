@@ -60,7 +60,7 @@ Key features of the QuESt Planning tool include:
 <a id="getting-started"></a>
 
 ### Prerequisites
-- Python 3.11 or later (developed and tested on Python 3.14)
+- Python 3.11 or 3.12 (3.13+ not yet supported, some pinned dependencies have no wheels for it)
 
 ### Solver Installation
 
