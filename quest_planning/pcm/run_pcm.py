@@ -468,10 +468,20 @@ class PCM_Exporter:
 
         load_file_path = os.path.join(folder_path, "load.csv")
         explan_load_df = self.data_inputs.load_data[self.index('load')]
-        base_load_year = int(self.data_inputs.load_data[self.index('load')].loc[0,'year'])
-        if self.data_inputs.regional_load_growth is None: 
+        # Compound load growth from the same anchor QuESt Planning uses for the
+        # planning load, so the exported 8760 load for current_year equals the load
+        # the planning model scales its representative periods from:
+        #   system-wide: load_base_year if set, else years[0]
+        #                (explan_data_handler.construct_load_blocks)
+        #   regional:    years[0] (explan_data_handler.construct_regional_load_blocks)
+        # (Previously both anchored on the first 'year' in load.csv, e.g. 2020.)
+        _lby = getattr(self.data_inputs, 'load_base_year', None)
+        _y0 = int(self.data_inputs.years[0])
+        if self.data_inputs.regional_load_growth is None:
+            base_load_year = int(_lby) if _lby is not None else _y0
             system_wide_load = np.array(((1 + self.data_inputs.load_growth) ** (current_year - base_load_year)) * explan_load_df.loc[:, 'system_wide']) #New
         else:
+            base_load_year = _y0
             zonal_system_load = {}
             regional_base_share = (exp_bus_df.groupby("Region")["Load_share"].sum().astype(float) / 100)
 
