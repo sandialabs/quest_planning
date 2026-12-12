@@ -200,12 +200,16 @@ class Optimizer(with_metaclass(ABCMeta)):
                     "Optimizer: {error}".format(error=e))
             else:
                 #pass
-                solver.options["NumericFocus"]= 3#cjn add
-                solver.options["BarHomogeneous"]= 1#cjn add
-                solver.options["ScaleFlag"]= 2#cjn add
-                # solver_threads is configurable via YAML (solver_threads key).
-                # Defaults to 8 to match typical HPC job allocation of 8 CPUs.
-                solver.options['Threads'] = getattr(self.data_handler, 'solver_threads', 8)
+                # Default Gurobi options (cjn). solver_threads is configurable via
+                # YAML (solver_threads key); defaults to 8 to match a typical HPC
+                # allocation of 8 CPUs. Any Gurobi parameter in the YAML
+                # 'solver_options' dict overrides or extends these defaults.
+                opts = {'NumericFocus': 3, 'BarHomogeneous': 1, 'ScaleFlag': 2,
+                        'Threads': getattr(self.data_handler, 'solver_threads', 8)}
+                opts.update(getattr(self.data_handler, 'solver_options', None) or {})
+                for k, v in opts.items():
+                    solver.options[k] = v
+                logging.info("Optimizer: Gurobi options %s", opts)
                 #solver.options['ThreadLimit'] = 8
 
                 # Use floating-license retry wrapper when running on HPC so

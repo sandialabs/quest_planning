@@ -120,6 +120,9 @@ class Explan:
                                       config['coal_retirement_year'],
                                       config['nuclear_retirement_year'],
                                       config['oil_retirement_year'])
+        # Optional per-technology retirement-year override, e.g. {Coal: 2050, Gas_CT: 2045}.
+        # Rewrites gen.csv RetYr at load time; absent = gen.csv retirements unchanged.
+        d.set_retirement_year_override(config.get('retirement_year_override', None))
         #RPS policy flag
         d.set_rps_policy(config['rps_policy'])
         #Co2 policy flag

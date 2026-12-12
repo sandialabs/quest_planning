@@ -202,6 +202,27 @@ def _generate_modules_sh(spec: dict, output_dir: Path) -> str:
         "",
     ]
 
+    # Site-specific setup lines from the study spec (e.g. module load / conda
+    # activate). Written verbatim so they survive re-running the builder.
+    site_lines = spec.get("modules_sh_lines", []) or []
+    if site_lines:
+        lines += ["# --- Site setup (from study spec 'modules_sh_lines') ---------------------"]
+        lines += [str(l) for l in site_lines]
+        lines += [""]
+
+    # Required runtime environment (prevents silent hangs on headless nodes from
+    # GUI plotting backends and BLAS/OpenMP oversubscription alongside Gurobi threads).
+    lines += [
+        "# --- Required runtime environment (always written by study_builder.py) ----",
+        "export MPLBACKEND=Agg",
+        "export PLOTLY_RENDERER=json",
+        "export PYTHONUNBUFFERED=1",
+        "export OMP_NUM_THREADS=1",
+        "export OPENBLAS_NUM_THREADS=1",
+        "export MKL_NUM_THREADS=1",
+        "",
+    ]
+
     if solver == "gurobi":
         lines += [
             "# --- Gurobi (detected: solver=gurobi in your study spec) -----------------",

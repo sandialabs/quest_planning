@@ -102,7 +102,10 @@ class ExplanDataHandler():
         self.coal_retirement_year = None
         self.nuclear_retirement_year = None
         self.oil_retirement_year = None
-        
+        # Optional per-technology retirement-year override {Tech: year}; applied to
+        # gen.csv RetYr in get_data(). None = use gen.csv as-is.
+        self.retirement_year_override = None
+
         #modeling options - default options
         self.reserves_option = True
         self.tax_credits_option = False
@@ -401,7 +404,45 @@ class ExplanDataHandler():
         self.coal_retirement_year = coal_retirement_year #None if coal_retirement_year.lower() == 'none' else coal_retirement_year
         self.nuclear_retirement_year =nuclear_retirement_year # None if nuclear_retirement_year.lower() == 'none' else nuclear_retirement_year
         self.oil_retirement_year = oil_retirement_year #None if oil_retirement_year.lower() == 'none' else oil_retirement_year
-    
+
+    def set_retirement_year_override(self, value):
+        '''
+        Set a per-technology retirement-year override for existing units.
+
+        Parameters
+        ----------
+        value : dict or None
+            Mapping ``{Tech: year}``, e.g. ``{'Coal': 2050, 'Gas_CT': 2045}``.
+            In get_data(), every gen.csv row with that Tech has RetYr replaced
+            by ``year``, so cRetirements, cThermMin, the results viewer and the
+            PCM exporter all see the same retirement year. RetCap is unchanged
+            (the retired amount is still gen.csv RetCap). None or empty = no
+            override.
+        '''
+        if not value:
+            self.retirement_year_override = None
+            return
+        if not isinstance(value, dict):
+            raise ValueError("retirement_year_override must be a mapping {Tech: year}")
+        self.retirement_year_override = {str(k): int(v) for k, v in value.items()}
+
+    def _apply_retirement_year_override(self):
+        '''Apply retirement_year_override to gen.csv RetYr (called from get_data()).'''
+        if not self.retirement_year_override:
+            return
+        gen = self.load_data[self.index('gen')]
+        for tech, year in self.retirement_year_override.items():
+            mask = gen['Tech'] == tech
+            if not mask.any():
+                raise ValueError(f"retirement_year_override: no gen.csv rows with Tech '{tech}'")
+            partial = gen.loc[mask & (gen['RetCap'] < gen['Cap']), 'Gen_name'].tolist()
+            if partial:
+                logging.warning(f"retirement_year_override: {tech} units with RetCap < Cap "
+                                f"(only RetCap retires): {partial}")
+            gen.loc[mask, 'RetYr'] = year
+            logging.info(f"retirement_year_override: {tech} RetYr -> {year} ({int(mask.sum())} units)")
+            print(f"retirement_year_override: {tech} RetYr -> {year} ({int(mask.sum())} units)")
+
     def set_tax_credits_option(self,value):
         '''Set option to enforce tax credits'''
         
@@ -1303,7 +1344,9 @@ class ExplanDataHandler():
         elif not self.has_hydro_profile and 'hydro' in self.data_ls:
             self.data_ls.remove('hydro')
         self.load_data = {self.index(key): pd.read_csv(self.data_dir + f"/{key}.csv") for key in self.data_ls}
-       
+        # Optional YAML retirement_year_override (per-technology RetYr)
+        self._apply_retirement_year_override()
+
         #Set scalars and index        
         self.scalars = self.load_data[self.index('scalars')].set_index('Scalar')
         # Get tech_nums and bus nums
