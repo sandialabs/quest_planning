@@ -471,6 +471,9 @@ class ExplanConstraints:
         '''
         Define the reliability and resilience constraints of the optimization model
         '''
+        # prm_option False -> no planning reserve margin (energy-only adequacy).
+        if not getattr(self.data_handler, 'prm_option', True):
+            return
         if self.data_handler.regional_load_growth is not None:
             model.cPRM = pm.Constraint(model.R, model.Y, rule=self.cPRM)
         else:

@@ -1050,6 +1050,17 @@ class ExplanOptimizer(Optimizer):
         var_index_labels['P_Flex'] = [
             'b', 'g', 'y', 's', 'i']
 
+        # Reserves off: fix all reserve variables to 0.  The reserve requirement
+        # constraints (cPRegMin/Spin/Flex, cP*Max*) are only registered when
+        # reserves_option is True (explan_constraints.py), but P_Reg/P_Spin/P_Flex
+        # also appear in cThermMax, cThermMin, cVOMCostAnnual and cFuelCostAnnual.
+        # Left free, they let thermal units meet MinCap with non-energy "reserve"
+        # MW (relaxing the minimum stable level) while still paying fuel/VOM.
+        if not self.data_handler.reserves_option:
+            model.P_Reg.fix(0)
+            model.P_Spin.fix(0)
+            model.P_Flex.fix(0)
+
         model.CO2_emission = pm.Var(model.B_G,
                                     model.Y, domain=pm.NonNegativeReals)
         var_index_labels['CO2_emission'] = ['b', 'g', 'y']

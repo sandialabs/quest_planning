@@ -106,6 +106,8 @@ class Explan:
         #set reserve parameters
         d.set_reserve_params(config['prm'],config['reg_res_req'],config['spin_res_req'],config['flex_res_req'])
         d.set_prm(config['prm'], regional_load_growth_option=config.get('regional_load_growth_option', False))
+        # PRM on/off switch; optional key, defaults to True (previous behaviour: cPRM always registered).
+        d.set_prm_option(config.get('prm_option', True))
         
         #ES min and max SOC %
         # terminal_level is optional; defaults to ini_level when absent (backward-compatible).
@@ -143,6 +145,10 @@ class Explan:
         # HPC: configurable solver thread count (matches SLURM --cpus-per-task).
         # Defaults to 8 when not specified so existing configs are unaffected.
         d.solver_threads = config.get('solver_threads', 8)
+
+        # Optional Gurobi parameters (e.g. {Method: 2, BarConvTol: 1.0e-6, Crossover: 0}).
+        # Override the defaults in Optimizer.run() (optimizer.py); absent = defaults only.
+        d.solver_options = dict(config.get('solver_options') or {})
 
         # Large load configuration
         if config.get('large_load_option', False):

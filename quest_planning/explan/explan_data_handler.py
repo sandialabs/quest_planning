@@ -84,6 +84,7 @@ class ExplanDataHandler():
         self.load_growth = 1.5
         self.voll = 100000
         self.prm = 0.2
+        self.prm_option = True  # register cPRM (planning reserve margin); see set_prm_option
         self.reg_res_req = 0.01
         self.spin_res_req = 0.03
         self.flex_res_req = 0.04
@@ -378,6 +379,11 @@ class ExplanDataHandler():
         else:
             # System-wide PRM from config
             self.prm = float(prm_value) / 100
+
+    def set_prm_option(self, value):
+        '''Enable (True, default) or disable (False) the planning reserve margin
+        constraint cPRM. False gives an energy-only adequacy case.'''
+        self.prm_option = bool(value)
     
     def set_custom_retirement_years(self,custom_retirement,ng_retirement_year,coal_retirement_year,nuclear_retirement_year,oil_retirement_year):
         '''
@@ -2503,12 +2509,13 @@ class ExplanDataHandler():
             peak_pivot = pd.DataFrame(index = self.years,columns = [self.load_forecast])
             self.set_years_hours(self.years)
             
+            # Compound from the same anchor as load_par_adjust (load_base_year if set,
+            # else years[0]) so PEAK matches the dispatched load_full. Previously the
+            # first model year always used the raw (unscaled) peak, which under-stated
+            # the PRM requirement in single-year runs with load_base_year < years[0].
+            _anchor = self.load_base_year if self.load_base_year is not None else self.years[0]
             for y in self.years:
-                years_since_base = self.year_gap_array[self.years.index(y)]
-                if y == self.years[0]:
-                    peak_pivot.loc[y] = peak
-                else:
-                    peak_pivot.loc[y] = peak * (1 + self.load_growth) ** years_since_base
+                peak_pivot.loc[y] = peak * (1 + self.load_growth) ** (y - _anchor)
             #for y in self.years:
              #   if y == self.years[0]:
               #      peak_pivot.loc[y] = peak
@@ -2518,10 +2525,6 @@ class ExplanDataHandler():
                     #print(self.years)
                     #print(self.year_gap_array[y])
                 #    peak_pivot.loc[y] = peak*(1+self.year_gap_array[self.years.index(y)]*self.load_growth) #(self).year_gap*self.load_growth/100)
-
-                    #New version by GCP
-                    gap_from_base = y - self.years[0]
-                    peak_pivot.loc[y] = peak * ((1 + self.load_growth)**gap_from_base)    
            
         return peak_pivot
 
@@ -2589,15 +2592,10 @@ class ExplanDataHandler():
             load_df = self.load_data[self.index('load')]
             energy = sum(load_df[self.load_forecast])
             energy_pivot = pd.DataFrame(index = self.years,columns = [self.load_forecast])
+            # Same anchor as load_par_adjust / find_system_peak (see note there).
+            _anchor = self.load_base_year if self.load_base_year is not None else self.years[0]
             for y in self.years:
-                if y == self.years[0]:
-                    energy_pivot.loc[y] = energy
-                else:
-                    #old version
-                    #energy_pivot.loc[y] = energy*(1+self.year_gap_array[self.years.index(y)]*self.load_growth)#(self).year_gap*self.load_growth/100)
-                    #New version by GCP
-                    gap_from_base = y - self.years[0]
-                    energy_pivot.loc[y] = energy * ((1 + self.load_growth)**gap_from_base)
+                energy_pivot.loc[y] = energy * (1 + self.load_growth) ** (y - _anchor)
         return energy_pivot
 
     def find_regional_energy(self):
