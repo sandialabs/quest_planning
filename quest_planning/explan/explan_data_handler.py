@@ -149,6 +149,9 @@ class ExplanDataHandler():
         #   [{'tech': 'REF_X_Cand', 'rte': 0.70}, ...]
         self.rte_override = None
 
+        # Drop units with Cap = 0 and no allowed investment (see _prune_inactive_units).
+        self.prune_inactive_units = False
+
 
     '''Functions to connect data_handler to front-end and define scalar values'''
     '''The following functions are connected to the GUI'''
@@ -247,6 +250,11 @@ class ExplanDataHandler():
             # in one season can be discharged in a later season (seasonal arbitrage).
             # Non-LDES storage uses the same independent daily-reset as Repr_3Days_Season.
             self.M = 72
+        elif self.block_selection.lower() in ('repr_weeks', 'repr_weeks_linked'):
+            # 4 seasonal average weeks + 1 peak week, 168 h each.
+            # Repr_Weeks_Linked adds cross-season LDES SOC linking (same
+            # formulation as Repr_3Days_Season_Linked).
+            self.M = 168
         else:
             self.M = 168
     
@@ -566,6 +574,45 @@ class ExplanDataHandler():
             Pass None (or omit from YAML) to impose no ceiling.
         """
         self.storage_max_invest = value
+
+    def set_prune_inactive_units(self, value):
+        """Enable removal of units that can never hold capacity.
+
+        Parameters
+        ----------
+        value : bool or None
+            When True, get_data() drops every gen.csv row with Cap == 0 whose
+            investment is impossible (CandCap == 0, or its Tech has
+            ``max_mw: 0`` in storage_max_invest).  Large-load and DR techs are
+            never pruned.  Matching storage.csv and fuel.csv rows are dropped
+            so all G-indexed Params stay consistent.  Default False (no change).
+        """
+        self.prune_inactive_units = bool(value)
+
+    def _prune_inactive_units(self):
+        '''Drop units that are fixed at zero capacity (called from get_data()).
+
+        A pruned unit has P_cap = 0 and G_inv <= 0, so every variable indexed
+        by it is fixed at 0 in the full model; removing it does not change the
+        feasible set of the remaining variables or the objective.
+        '''
+        if not getattr(self, 'prune_inactive_units', False):
+            return
+        gen = self.load_data[self.index('gen')]
+        blocked = {item['tech'] for item in (self.storage_max_invest or [])
+                   if float(item['max_mw']) == 0}
+        protected = {'Gas_LL_Cand', 'Li_Ion_Cand_LL_Cand', 'Solar_LL_Cand',
+                     'Wind_LL_Cand', 'DR_Cand'}
+        no_invest = (gen['CandCap'].fillna(0) == 0) | gen['Tech'].isin(blocked)
+        prune = (gen['Cap'].fillna(0) == 0) & no_invest & ~gen['Tech'].isin(protected)
+        pruned_nums = set(gen.loc[prune, 'Gen_num'].astype(int))
+        self.load_data[self.index('gen')] = gen.loc[~prune].reset_index(drop=True)
+        for key in ('storage', 'fuel'):
+            df = self.load_data[self.index(key)]
+            self.load_data[self.index(key)] = df.loc[
+                ~df['Gen_num'].astype(int).isin(pruned_nums)].reset_index(drop=True)
+        print(f"prune_inactive_units: removed {len(pruned_nums)} of {len(gen)} units; "
+              f"{len(gen) - len(pruned_nums)} remain")
 
     def set_rte_override(self, value):
         """Set per-technology RTE overrides loaded from YAML rte_override key.
@@ -1374,8 +1421,10 @@ class ExplanDataHandler():
         self.load_data = {self.index(key): pd.read_csv(self.data_dir + f"/{key}.csv") for key in self.data_ls}
         # Optional YAML retirement_year_override (per-technology RetYr)
         self._apply_retirement_year_override()
+        # Optional YAML prune_inactive_units (drop units fixed at zero capacity)
+        self._prune_inactive_units()
 
-        #Set scalars and index        
+        #Set scalars and index
         self.scalars = self.load_data[self.index('scalars')].set_index('Scalar')
         # Get tech_nums and bus nums
         self.get_tech_nums()
@@ -1894,7 +1943,7 @@ class ExplanDataHandler():
                             13.0357, 13.0357, 13.0357, 13.0357]
                         season_num = 4
     
-                elif self.block_selection.lower() == 'Repr_Weeks'.lower():
+                elif self.block_selection.lower() in ('repr_weeks', 'repr_weeks_linked'):
                     
                     sim_block = pd.DataFrame()
                     dt_info = pd.DataFrame()
@@ -2245,7 +2294,7 @@ class ExplanDataHandler():
                                 s_i_weight[s,i] = 365
                     
                     season_time_duration = s_i_weight
-                elif self.block_selection.lower() == 'Repr_Weeks'.lower():
+                elif self.block_selection.lower() in ('repr_weeks', 'repr_weeks_linked'):
     
                     sim_block = pd.DataFrame()
                     dt_info = pd.DataFrame()
@@ -2290,27 +2339,30 @@ class ExplanDataHandler():
                                   datetime.timedelta(days=d) for d in range(7)]
                     peak_week_profile = pd.concat(
                         [load_df_y_summer.loc[load_df_y_summer['day'] == week_dates[i]] for i in range(np.size(week_dates))])
-    
+                    # Dates of the peak week (chronological), reused by
+                    # ren_profile_par_adj so the peak-week renewable profiles
+                    # come from the same days as the peak-week load.
+                    self.repr_weeks_peak_dates = list(week_dates)
+
                     # put together peak week + average weeks
                     self.set_years_hours(self.years)
-                    for y in self.years: 
-                        if y == self.years[0]:
-                            load_df_y_pivot = load_df_y_pivot.reset_index()
-                            sim_block[str(y)] = pd.concat([load_df_y_pivot.loc[load_df_y_pivot['s'] == 1][self.load_forecast],
-                                                           load_df_y_pivot.loc[load_df_y_pivot['s']
-                                                                               == 2][self.load_forecast],
-                                                           load_df_y_pivot.loc[load_df_y_pivot['s']
-                                                                               == 3][self.load_forecast],
-                                                           load_df_y_pivot.loc[load_df_y_pivot['s']
-                                                                               == 4][self.load_forecast],
-                                                           peak_week_profile[self.load_forecast]], ignore_index=True)
-                        else:
-                            idx = np.where(
-                                np.array(self.years) == y)[0][0]
-                            prev_y = self.years[idx-1]
-                            
-                            years_since_base = self.year_gap_array[self.years.index(y)]
-                            sim_block[str(y)] = (1 + self.load_growth) ** years_since_base * sim_block[str(self.years[0])]
+                    # Base (un-grown) block: 4 seasonal average weeks + peak week.
+                    load_df_y_pivot = load_df_y_pivot.reset_index()
+                    base_block = pd.concat([load_df_y_pivot.loc[load_df_y_pivot['s'] == 1][self.load_forecast],
+                                            load_df_y_pivot.loc[load_df_y_pivot['s'] == 2][self.load_forecast],
+                                            load_df_y_pivot.loc[load_df_y_pivot['s'] == 3][self.load_forecast],
+                                            load_df_y_pivot.loc[load_df_y_pivot['s'] == 4][self.load_forecast],
+                                            peak_week_profile[self.load_forecast]], ignore_index=True)
+                    # Scale ALL years by compounded growth from the anchor year,
+                    # identical to the Repr_3Days and Full_Year branches:
+                    #   growth = (1 + load_growth) ** (y - anchor),
+                    #   anchor = load_base_year if set, else years[0].
+                    # (Previously the first year was left un-grown and later years
+                    # used year_gap_array, so single-year runs had no growth and
+                    # disagreed with find_system_peak / find_system_energy.)
+                    _anchor = self.load_base_year if self.load_base_year is not None else self.years[0]
+                    for y in self.years:
+                        sim_block[str(y)] = (1 + self.load_growth) ** (y - _anchor) * base_block
 
                             #sim_block[str(y)] = (
                               #  1+(self.year_gap_array[self.years.index(y)]*self.load_growth))*sim_block[str(prev_y)]#self.load_growth/100))*sim_block[str(prev_y)]
@@ -2713,7 +2765,7 @@ class ExplanDataHandler():
         seasons = [1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 1]
         month_to_season = dict(zip(range(1, 13), seasons))
         df = pd.DataFrame(columns=self.years)
-        if self.block_selection.lower() != 'Repr_Weeks'.lower():
+        if self.block_selection.lower() not in ('repr_weeks', 'repr_weeks_linked'):
             if self.block_selection.lower() == 'Full_year'.lower():
                 df = self.dt_info[str(self.years[0])].dt.month.map(
                     month_to_season)
@@ -2814,7 +2866,7 @@ class ExplanDataHandler():
             df1 = df1.reset_index()
             df1.columns = ['y', 'drop', 'total', 'i', 's']
             df1 = df1.drop('drop', axis=1)
-        if self.block_selection.lower() == 'Repr_weeks'.lower():
+        if self.block_selection.lower() in ('repr_weeks', 'repr_weeks_linked'):
             # for Peak week only
             time, year = np.shape(df)
             time_array = np.concatenate(
@@ -3139,7 +3191,7 @@ class ExplanDataHandler():
                 [np.array(np.arange(0, time/4))]*4)
             season_array = self.season_map[str(
                 years[0])].values
-        elif block_selection.lower() == 'Repr_Weeks'.lower():
+        elif block_selection.lower() in ('repr_weeks', 'repr_weeks_linked'):
             time_array = np.concatenate(
                 [np.array(np.arange(0, 168))]*5)
             season_array = np.concatenate([np.ones(
@@ -3159,15 +3211,35 @@ class ExplanDataHandler():
             ren_df_pivot = ren_df.pivot_table(
                 index=['day_of_week', 'hour', 's'], values=ren_df.columns[3:3+len(tech_nums)], aggfunc='mean')
             ren_df_pivot = ren_df_pivot.reset_index()
+            _peak_dates = getattr(self, 'repr_weeks_peak_dates', None)
+            if _peak_dates:
+                # Peak week (s = 5): actual hourly profiles on the same 7 dates
+                # as the peak-week load block, in chronological order.  Columns
+                # are reordered to the pivot's column order so the positional
+                # column -> (bus, gen) mapping below is identical for all s.
+                _tech_cols = [c for c in ren_df_pivot.columns
+                              if c not in ('day_of_week', 'hour', 's')]
+                _peak = ren_df.loc[ren_df['datetime'].dt.date.isin(_peak_dates)]
+                _peak = _peak.sort_values('datetime')[_tech_cols].reset_index(drop=True)
+                if len(_peak) != 168:
+                    raise ValueError(f"Repr_Weeks peak week has {len(_peak)} renewable "
+                                     f"profile hours ({index}.csv); expected 168.")
+                _peak['day_of_week'] = 0
+                _peak['hour'] = 0
+                _peak['s'] = 5
+                _peak = _peak[list(ren_df_pivot.columns)]
+            else:
+                # Legacy fallback: average summer week.
+                _peak = ren_df_pivot.loc[ren_df_pivot['s'] == 3]
             ren_df_selected = pd.concat([ren_df_pivot.loc[ren_df_pivot['s'] == 1],
                                            ren_df_pivot.loc[ren_df_pivot['s'] == 2],
                                            ren_df_pivot.loc[ren_df_pivot['s'] == 3],
                                            ren_df_pivot.loc[ren_df_pivot['s'] == 4],
-                                           ren_df_pivot.loc[ren_df_pivot['s'] == 3]])
+                                           _peak])
             ren_df_selected['y'] = years[0]
             ren_df_selected = ren_df_selected.drop(
                 ['day_of_week', 'hour'], axis=1)
-        
+
         elif block_selection.lower() in ('repr_3days_season', 'repr_3days_season_linked'):
             # 3 representative days (72 hrs) per season for 4 seasons + 1 peak day (24 hrs) = 312 hrs
             # Extract date and hour
@@ -3368,7 +3440,21 @@ class ExplanDataHandler():
         
         ren_df_selected = ren_df_selected.set_index(
             ['y', 's', 'i'])
-        
+
+        # Select profile columns by Gen_num label, in tech_nums order, before
+        # the positional (bus, gen) assignment below.  pivot_table / groupby
+        # (Repr_Weeks, Repr_3Days, Seasonal_blocks) sort columns as strings,
+        # e.g. '100' < '70', which previously gave each unit another unit's
+        # profile when a file's Gen_nums were not in string order
+        # (solar_cand.csv: all 73 Solar_Cand columns).  Label selection also
+        # stays correct if units are removed from gen.csv (prune_inactive_units).
+        _gen_cols = [str(int(_g)) for _g in tech_nums]
+        ren_df_selected.columns = [str(c) for c in ren_df_selected.columns]
+        _missing = [c for c in _gen_cols if c not in ren_df_selected.columns]
+        if _missing:
+            raise ValueError(f'{index}.csv has no profile column for Gen_num(s) {_missing}')
+        ren_df_selected = ren_df_selected[_gen_cols]
+
         bus_gen_num = tuple(zip(bus_nums, tech_nums))
         ren_df_selected.columns = pd.MultiIndex.from_tuples(
             bus_gen_num)

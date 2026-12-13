@@ -146,6 +146,10 @@ class Explan:
         # Key is absent from existing configs, so defaults to None (constraint disabled).
         d.set_storage_max_invest(config.get('storage_max_invest', None))
 
+        # Optional: drop units fixed at zero capacity (Cap = 0 and no allowed
+        # investment) to shrink the model.  Absent = False (full unit list).
+        d.set_prune_inactive_units(config.get('prune_inactive_units', False))
+
         # E3 RTE sweep: optional per-technology RTE override.
         # Key is absent from all non-E3 configs; defaults to None (no override).
         d.set_rte_override(config.get('rte_override', None))

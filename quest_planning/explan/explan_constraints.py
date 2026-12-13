@@ -136,8 +136,12 @@ class ExplanConstraints:
         _bs = data_handler.block_selection.lower()
         if _bs in ('full_year', 'full_year_my'):
             self._block = 'full_year'
-        elif _bs in ('peak_week_season', 'repr_weeks'):
+        elif _bs == 'peak_week_season':
             self._block = 'peak_week_season'
+        elif _bs == 'repr_weeks':
+            self._block = 'repr_weeks'
+        elif _bs == 'repr_weeks_linked':
+            self._block = 'repr_weeks_linked'
         elif _bs == 'repr_3days_season':
             self._block = 'repr_3days_season'
         elif _bs == 'repr_3days_season_linked':
@@ -148,6 +152,15 @@ class ExplanConstraints:
             self._block = 'peak_day'
         else:
             self._block = _bs  # fallback
+
+        # Representative-period blocks that use the uniform SOC convention
+        # (SOC[s,i] = SOC at the start of hour i; cSOCreset / cSOCeodmax /
+        # cSOCterm).  Seasons 1-4 have M_s = data_handler.M hours (72 or 168);
+        # the peak block s = 5 has M_s = self._M_peak hours (24 or 168).
+        self._rep_blocks = ('repr_3days_season', 'repr_3days_season_linked',
+                            'repr_weeks', 'repr_weeks_linked')
+        self._linked = self._block in ('repr_3days_season_linked', 'repr_weeks_linked')
+        self._M_peak = 168 if self._block in ('repr_weeks', 'repr_weeks_linked') else 24
 
         # Pre-compute first_hr as a frozenset for O(1) membership tests
         # (previously np.array(self.first_hr) was rebuilt on every cSOC_old call)
@@ -202,18 +215,19 @@ class ExplanConstraints:
         '''
         model.cSOC_old = pm.Constraint(model.B_G_sto, model.Y, model.S_I, rule=self.cSOC_old)
         # Boundary resets and non-LDES end-of-day upper bound.  Active only for
-        # Repr_3Days_Season / Repr_3Days_Season_Linked; all other blocks return
-        # Skip and keep their resets inside cSOC_old.
+        # the representative blocks in self._rep_blocks (Repr_3Days_Season(_Linked),
+        # Repr_Weeks(_Linked)); all other blocks return Skip and keep their
+        # resets inside cSOC_old.
         model.cSOCreset = pm.Constraint(
             model.B_G_sto, model.Y, model.S_I, rule=self.cSOCreset)
         model.cSOCeodmax = pm.Constraint(
             model.B_G_sto, model.Y, model.S_I, rule=self.cSOCeodmax)
         model.cSOCterm = pm.Constraint(model.B_G_sto, model.Y, model.S,   rule=self.cSOCterm)
 
-        # Cross-season SOC linking for Repr_3Days_Season_Linked (LDES only).
-        # The SOC_inter variable and S_inter set are only declared in that case
-        # (see explan_optimizer.py).
-        if self.data_handler.block_selection.lower() == 'Repr_3Days_Season_Linked'.lower():
+        # Cross-season SOC linking for Repr_3Days_Season_Linked and
+        # Repr_Weeks_Linked (LDES only).  The SOC_inter variable and S_inter
+        # set are only declared in those cases (see explan_optimizer.py).
+        if self._linked:
             model.cSOCinter = pm.Constraint(
                 model.B_G_ldes, model.Y, model.S_inter, rule=self.cSOCinter)
             model.cSOCannual = pm.Constraint(
@@ -223,10 +237,9 @@ class ExplanConstraints:
             model.cSOCminLast = pm.Constraint(
                 model.B_G_ldes, model.Y, model.soc_s_i, rule=self.cSOCminLast)
 
-        # SOC bounds.  Repr_3Days blocks bound every SOC index including the
+        # SOC bounds.  Representative blocks bound every SOC index including the
         # terminal index i = M_s (Issue 2); other blocks keep S_I unchanged.
-        _soc_idx = model.soc_s_i if self._block in (
-            'repr_3days_season', 'repr_3days_season_linked') else model.S_I
+        _soc_idx = model.soc_s_i if self._block in self._rep_blocks else model.S_I
         model.cChDsch = pm.Constraint(
             model.B_G_sto, model.Y, model.S_I, rule=self.cChDsch)
         model.cSOCmax = pm.Constraint(
@@ -621,18 +634,20 @@ class ExplanConstraints:
                     SOCpre = model.SOC[b, g, y, s, i - 1]
                     return model.SOC[b, g, y, s, i] == SOCpre + (model.rte_eff[g] * model.Pcha[b, g, y, s, i] - model.Pdis[b, g, y, s, i]) * delta
 
-        elif block in ('repr_3days_season', 'repr_3days_season_linked'):
+        elif block in self._rep_blocks:
             # Uniform convention: SOC[s,i] is the SOC at the START of hour i.
             #     SOC[s,i+1] = SOC[s,i] + rte * Pcha[s,i] - Pdis[s,i]     (dt = 1 h)
             # Every (s,i) in S_I writes exactly one dynamics relation, so every
             # hour's flow is counted exactly once.  Boundary resets are in
             # cSOCreset, terminal bounds in cSOCterm, cross-season linking in
             # cSOCinter / cSOCannual.
-            M_s = 24 if s == 5 else self.data_handler.M
+            # Repr_3Days: M_s = 72 (s=1-4), 24 (s=5).  Repr_Weeks: M_s = 168 (all s).
+            M_s = self._M_s(s)
             flow = model.rte_eff[g] * model.Pcha[b, g, y, s, i] - model.Pdis[b, g, y, s, i]
             if ((b, g) not in model.B_G_ldes
                     and (i + 1) % 24 == 0 and (i + 1) < M_s):
-                # Non-LDES intermediate day-end (i = 23, 47 in s = 1-4).
+                # Non-LDES intermediate day-end (i = 23, 47 for 3-day blocks;
+                # i = 23, 47, ..., 143 for weeks).
                 # SOC[i+1] is the next day's reset, so the end-of-day energy is
                 # an expression:  SOC[i] + flow >= terminal_level * Store.
                 # Any surplus above the next day's reset level is lost.
@@ -686,17 +701,27 @@ class ExplanConstraints:
 
         return pm.Constraint.Skip
 
+    def _M_s(self, s):
+        '''
+        Number of hours in representative block s.
+
+        Repr_3Days_Season(_Linked): 72 for s = 1-4, 24 for the peak day s = 5.
+        Repr_Weeks(_Linked): 168 for all s = 1-5 (the peak block is a week).
+        '''
+        return self._M_peak if s == 5 else self.data_handler.M
+
     def cSOCreset(self, model, b, g, y, s, i):
         '''
-        SOC boundary resets for Repr_3Days_Season and Repr_3Days_Season_Linked.
+        SOC boundary resets for the representative blocks
+        (Repr_3Days_Season(_Linked), Repr_Weeks(_Linked)).
 
         Non-LDES (daily balance), at every day start i = 24d:
             SOC[s,24d] = L * Store,  L = ini_level if (s=1, d=0) else terminal_level
         LDES, at i = 0:
-            Repr_3Days_Season:         SOC[s,0] = (ini_level if s=1 else terminal_level) * Store
-            Repr_3Days_Season_Linked:  SOC[1,0] = ini_level * Store
-                                       SOC[s,0] = SOC_inter[s-1]           s = 2,3,4
-                                       SOC[5,0] = terminal_level * Store   (peak day)
+            Unlinked blocks:  SOC[s,0] = (ini_level if s=1 else terminal_level) * Store
+            Linked blocks:    SOC[1,0] = ini_level * Store
+                              SOC[s,0] = SOC_inter[s-1]           s = 2,3,4
+                              SOC[5,0] = terminal_level * Store   (peak block)
 
         Indexed over B_G_sto x Y x S_I.  Other blocks return Skip (their
         resets remain inside cSOC_old).
@@ -704,13 +729,13 @@ class ExplanConstraints:
         if (b, g) not in self.storage_tuple:
             return pm.Constraint.Skip
         block = self._block
-        if block not in ('repr_3days_season', 'repr_3days_season_linked'):
+        if block not in self._rep_blocks:
             return pm.Constraint.Skip
 
         if (b, g) in model.B_G_ldes:
             if i != 0:
                 return pm.Constraint.Skip
-            if block == 'repr_3days_season_linked' and s in (2, 3, 4):
+            if self._linked and s in (2, 3, 4):
                 return model.SOC[b, g, y, s, 0] == model.SOC_inter[b, g, y, s - 1]
             level = self.ini_level if s == 1 else self.terminal_level
             return model.SOC[b, g, y, s, 0] == level * model.Store[b, g, y]
@@ -723,19 +748,19 @@ class ExplanConstraints:
     def cSOCeodmax(self, model, b, g, y, s, i):
         '''
         Upper bound on non-LDES end-of-day energy at intermediate day-ends
-        (i = 23, 47 in seasons 1-4), where no SOC variable holds the
-        end-of-day state:
+        (i = 24d + 23 < M_s - 1: i = 23, 47 for 3-day blocks; i = 23, ..., 143
+        for weeks), where no SOC variable holds the end-of-day state:
 
             SOC[s,i] + rte*Pcha[s,i] - Pdis[s,i] <= soc_max * Store
 
         The last day of each block is bounded through SOC[s,M_s] by cSOCmax.
-        Indexed over B_G_sto x Y x S_I; repr_3days blocks only.
+        Indexed over B_G_sto x Y x S_I; representative blocks only.
         '''
         if (b, g) not in self.storage_tuple or (b, g) in model.B_G_ldes:
             return pm.Constraint.Skip
-        if self._block not in ('repr_3days_season', 'repr_3days_season_linked'):
+        if self._block not in self._rep_blocks:
             return pm.Constraint.Skip
-        M_s = 24 if s == 5 else self.data_handler.M
+        M_s = self._M_s(s)
         if not ((i + 1) % 24 == 0 and (i + 1) < M_s):
             return pm.Constraint.Skip
         flow = model.rte_eff[g] * model.Pcha[b, g, y, s, i] - model.Pdis[b, g, y, s, i]
@@ -745,31 +770,32 @@ class ExplanConstraints:
         '''
         Terminal SOC lower bound for the last hour of each block:
 
-            SOC[s,M_s] >= terminal_level * Store,   M_s = M = 72 (s=1-4), 24 (s=5)
+            SOC[s,M_s] >= terminal_level * Store
+            M_s = 72 (s=1-4), 24 (s=5) for Repr_3Days; 168 (all s) for Repr_Weeks
 
-        Applies to non-LDES in both repr_3days blocks, LDES in
-        Repr_3Days_Season, and the LDES peak day in Repr_3Days_Season_Linked.
-        Linked LDES seasons 1-4 are skipped: their end state enters SOC_inter
-        (cSOCinter) and the year-end bound is cSOCannual.  No dynamics are
-        written here (SOC[M_s] is defined by cSOC_old).
+        Applies to non-LDES in all representative blocks, LDES in the unlinked
+        blocks, and the LDES peak block in the linked blocks.  Linked LDES
+        seasons 1-4 are skipped: their end state enters SOC_inter (cSOCinter)
+        and the year-end bound is cSOCannual.  No dynamics are written here
+        (SOC[M_s] is defined by cSOC_old).
 
         Indexed over B_G_sto x Y x S.
         '''
         if (b, g) not in self.storage_tuple:
             return pm.Constraint.Skip
         block = self._block
-        if block not in ('repr_3days_season', 'repr_3days_season_linked'):
+        if block not in self._rep_blocks:
             return pm.Constraint.Skip
-        if (block == 'repr_3days_season_linked'
-                and (b, g) in model.B_G_ldes and s in (1, 2, 3, 4)):
+        if self._linked and (b, g) in model.B_G_ldes and s in (1, 2, 3, 4):
             return pm.Constraint.Skip
-        M_s = 24 if s == 5 else self.data_handler.M
+        M_s = self._M_s(s)
         return model.SOC[b, g, y, s, M_s] >= self.terminal_level * model.Store[b, g, y]
 
     def cSOCinter(self, model, b, g, y, s):
-        """End-of-season SOC for Repr_3Days_Season_Linked (LDES, s = 1..4).
+        """End-of-season SOC for the linked blocks (LDES, s = 1..4).
 
-        The representative 72-h block of season s is repeated n_s times
+        Repr_3Days_Season_Linked (M = 72) and Repr_Weeks_Linked (M = 168).
+        The representative M-h block of season s is repeated n_s times
         (n_s = season_time_weight[s, .], the same weight applied to dispatch
         costs).  SOC after the last repetition is
 
@@ -779,7 +805,7 @@ class ExplanConstraints:
         the end-of-year SOC for s = 4 (cSOCannual).
 
         Indexed over: B_G_ldes x Y x S_inter, S_inter = {1, 2, 3, 4}.
-        Only registered when block_selection == 'Repr_3Days_Season_Linked'.
+        Only registered for Repr_3Days_Season_Linked / Repr_Weeks_Linked.
         """
         n_s = pm.value(model.season_time_weight[s, 0])
         M = self.data_handler.M
@@ -787,7 +813,8 @@ class ExplanConstraints:
             model.SOC[b, g, y, s, M] - model.SOC[b, g, y, s, 0])
 
     def cSOCannual(self, model, b, g, y):
-        """Annual LDES balance for Repr_3Days_Season_Linked.
+        """Annual LDES balance for the linked blocks (Repr_3Days_Season_Linked,
+        Repr_Weeks_Linked).
 
         SOC[1,0] = ini_level * Store is fixed by cSOCreset.  The end-of-year
         SOC must satisfy
