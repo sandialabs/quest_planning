@@ -77,7 +77,12 @@ class ExplanDataHandler():
         self.system_wide_gas_max = None
    
         self.system_wide_tx_expansion_max = None
-        
+
+        # DC power flow reference bus and angle limits (set_dc_power_flow_options); previous hardcoded values
+        self.slack_bus = 113
+        self.dc_angle_diff_limit_deg = 30.0
+        self.dc_bus_angle_limit_deg = 60.0
+
         
         
         #Default values - if not changed in config file or missing
@@ -352,7 +357,30 @@ class ExplanDataHandler():
     def set_mva_base(self,value):
         '''Set mva base'''
         self.mva_base = value
-    
+
+    def set_dc_power_flow_options(self, slack_bus=None, angle_diff_limit_deg=None, bus_angle_limit_deg=None):
+        '''
+        Set the DC power flow reference bus and angle limits (used only when tx_model == 'dc').
+
+        Parameters
+        ----------
+        slack_bus : int or None
+            Bus_number whose angle is fixed to 0. None keeps the previous default (113).
+        angle_diff_limit_deg : float or None
+            Limit on |theta_from - theta_to| for every line, in degrees (cThetaDiffMax/Min).
+            None keeps the previous default (30 deg = pi/6).
+        bus_angle_limit_deg : float or None
+            Bound on |theta| of every bus relative to the slack bus, in degrees.
+            None keeps the previous default (60 deg = pi/3).
+        '''
+        self.slack_bus = 113 if slack_bus is None else int(slack_bus)
+        self.dc_angle_diff_limit_deg = 30.0 if angle_diff_limit_deg is None else float(angle_diff_limit_deg)
+        self.dc_bus_angle_limit_deg = 60.0 if bus_angle_limit_deg is None else float(bus_angle_limit_deg)
+        for name, v in (('dc_angle_diff_limit_deg', self.dc_angle_diff_limit_deg),
+                        ('dc_bus_angle_limit_deg', self.dc_bus_angle_limit_deg)):
+            if not 0 < v <= 180:
+                raise ValueError(f'{name} must be in (0, 180] degrees; got {v}')
+
     def set_co2_policy(self,value):
         '''Enforce co2 policy'''
         self.co2_policy = value

@@ -1317,19 +1317,23 @@ class ExplanConstraints:
         return model.PF[l, y, s, i] - (self.mva_base/model.line_X[l]) * theta_diff == 0
     
     def cThetaDiffMax(self,model, l, y, s, i):
+        '''Line angle-difference limit (YAML dc_angle_diff_limit_deg; default 30 deg = pi/6).'''
         theta_diff = model.theta[model.from_bus[l], y, s, i] - model.theta[model.to_bus[l], y, s, i]
-        return theta_diff <= np.pi/6
+        return theta_diff <= np.deg2rad(self.data_handler.dc_angle_diff_limit_deg)
 
     def cThetaDiffMin(self,model, l, y, s, i):
+        '''Line angle-difference limit (YAML dc_angle_diff_limit_deg; default 30 deg = pi/6).'''
         theta_diff = model.theta[model.from_bus[l], y, s, i] - model.theta[model.to_bus[l], y, s, i]
-        return theta_diff >= -np.pi/6
+        return theta_diff >= -np.deg2rad(self.data_handler.dc_angle_diff_limit_deg)
 
     def cSlackBus(self, model,b,y,s,i):
         '''
-        Define slack bus
-        **TODO: define in data_handler**
+        Define slack bus (YAML slack_bus; default 113).
+
+        The slack-bus angle is fixed to 0 in ExplanOptimizer (theta[slack].fix(0)), so this
+        constraint is redundant and skipped whenever that variable is already fixed.
         '''
-        if  self.system == 'RTS_GMLC_Nodal' and b == 113:
+        if b == self.data_handler.slack_bus and not model.theta[b, y, s, i].fixed:
             return model.theta[b,y,s,i] == 0
         else:
             return pm.Constraint.Skip

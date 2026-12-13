@@ -96,6 +96,11 @@ class Explan:
         d.set_solver(config['solver'])
         d.set_system_name(config['system'])
         d.set_mva_base(config['mva_base'])
+        # Optional DC power flow settings (used only when tx_model == 'dc'); absent = previous defaults
+        # (slack bus 113, line angle-difference limit 30 deg, bus angle bound 60 deg).
+        d.set_dc_power_flow_options(slack_bus=config.get('slack_bus', None),
+                                    angle_diff_limit_deg=config.get('dc_angle_diff_limit_deg', None),
+                                    bus_angle_limit_deg=config.get('dc_bus_angle_limit_deg', None))
         
         #System-wide resource limits
         d.set_system_wide_wind_max(config['system_wide_wind_max'])

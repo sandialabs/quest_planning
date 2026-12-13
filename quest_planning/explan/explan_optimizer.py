@@ -1142,13 +1142,18 @@ class ExplanOptimizer(Optimizer):
             model.L, model.Y, domain=pm.NonNegativeReals)
         var_index_labels['L_cap_total'] = ['l', 'y']
         #Bus angle for DC power flow calculation
-        model.theta = pm.Var(model.B, model.Y, model.S_I, domain=pm.Reals, bounds=(-np.pi/3,
-                                                                        np.pi/3))  # power flow angle - set the bounds
-        #set slack bus angle to 0
+        # Bus angle bound relative to the slack bus (YAML dc_bus_angle_limit_deg; default 60 deg = pi/3)
+        theta_max = np.deg2rad(getattr(self.data_handler, 'dc_bus_angle_limit_deg', 60.0))
+        model.theta = pm.Var(model.B, model.Y, model.S_I, domain=pm.Reals,
+                             bounds=(-theta_max, theta_max))  # power flow angle - set the bounds
+        #set slack bus angle to 0 (YAML slack_bus; default 113)
         if self.data_handler.tx_model == 'dc':
+            slack = getattr(self.data_handler, 'slack_bus', 113)
+            if slack not in model.B:
+                raise ValueError(f'slack_bus {slack} is not a Bus_number in bus.csv')
             for y in model.Y:
                 for (s,i) in model.S_I:
-                        model.theta[113, y, s, i].fix(0)
+                        model.theta[slack, y, s, i].fix(0)
 
         var_index_labels['theta'] = ['b','y', 's', 'i']
 
