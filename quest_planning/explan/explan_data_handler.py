@@ -2399,6 +2399,22 @@ class ExplanDataHandler():
                     all_season_load = []
                     all_season_dtime = []
 
+                    # Annual peak day (modelled separately as season 5, weight 1).
+                    # Found before the season loop so it can be excluded from the
+                    # seasonal energy and day count below (change (x)).
+                    peak_day = load_df_base.loc[load_df_base[self.load_forecast] ==
+                                                np.max(load_df_base[self.load_forecast])]['day'].values[0]
+                    # Per-season repetition weight n_s and load scale k_s (change (x)):
+                    #   n_s = (number of days in season s, excluding the peak day) / 3
+                    #   k_s = (season-s load energy, excluding the peak day)
+                    #         / (n_s * energy of the three representative days)
+                    # so that n_s * sum_i k_s * L_rep[s, i] equals the season energy and
+                    # sum_s 72 * n_s + 24 equals the hours in the data year (8,760).
+                    # Previously every season used n_s = 30.431 and k_s = 1, which
+                    # misstated annual load energy (+3.3 % on the 2045 study data).
+                    rep_weight = {}
+                    rep_scale = {}
+
                     for s in sorted(np.unique(seasons)):
                         load_df_s = load_df_base.loc[load_df_base['s'] == s]
                         #print(load_df_s)
@@ -2453,14 +2469,20 @@ class ExplanDataHandler():
                         elif len(reps) < 3:
                             reps = (reps * 3)[:3]
 
-                        for d in reps:
-                            d_profile = load_df_s.loc[load_df_s['day'] == d].sort_values('datetime').iloc[:24]
-                            all_season_load.extend(d_profile[self.load_forecast].values)
+                        rep_profiles = [load_df_s.loc[load_df_s['day'] == d].sort_values('datetime').iloc[:24]
+                                        for d in reps]
+                        rep_energy = float(sum(p[self.load_forecast].sum() for p in rep_profiles))
+                        n_days_s = sum(1 for d in day_keys if d != peak_day)
+                        season_energy = float(load_df_s.loc[load_df_s['day'] != peak_day, self.load_forecast].sum())
+                        rep_weight[s] = n_days_s / 3.0
+                        rep_scale[s] = season_energy / (rep_weight[s] * rep_energy) if rep_energy > 0 else 1.0
+                        print(f'Season {s}: weight n_s = {rep_weight[s]:.4f} ({n_days_s} days excl. peak day), '
+                              f'load scale k_s = {rep_scale[s]:.4f}')
+                        for d_profile in rep_profiles:
+                            all_season_load.extend(rep_scale[s] * d_profile[self.load_forecast].values)
                             all_season_dtime.extend(d_profile['datetime'].values)
 
-                    # add annual peak day
-                    peak_day = load_df_base.loc[load_df_base[self.load_forecast] ==
-                                                np.max(load_df_base[self.load_forecast])]['day'].values[0]
+                    # add annual peak day (unscaled; weight 1)
                     peak_profile = load_df_base.loc[load_df_base['day'] == peak_day].sort_values('datetime').iloc[:24]
                     all_season_load.extend(peak_profile[self.load_forecast].values)
                     all_season_dtime.extend(peak_profile['datetime'].values)
@@ -2469,9 +2491,11 @@ class ExplanDataHandler():
                     sim_block[str(base_year)] = all_season_load
                     dt_info[str(base_year)] = all_season_dtime
                     season_num = 5
-                    hour_duration = [30.431, 30.431, 28.107, 30.431, 2.333]
-                    #(7/3)*[
-                        #13.0357, 13.0357, 12.0357, 13.0357, 1]
+                    # hour_weight (model.hour_weight) is not used by any constraint;
+                    # kept consistent with season_time_weight.
+                    hour_duration = [rep_weight[s] for s in (1, 2, 3, 4)] + [1.0]
+                    self.repr_3days_weights = dict(rep_weight)
+                    self.repr_3days_load_scale = dict(rep_scale)
 
                     # --- scale for future years using load growth ---
                     # --- scale ALL years using compounded growth from anchor ---
@@ -2489,10 +2513,8 @@ class ExplanDataHandler():
                     s_i_weight = {}
                     for s in range(season_num+1):
                         for i in range(72+1):
-                            if s==1 or s==2 or s==4:
-                                s_i_weight[s,i] = 30.431
-                            elif s==3:
-                                s_i_weight[s,i] = 30.431
+                            if s in (1, 2, 3, 4):
+                                s_i_weight[s,i] = rep_weight[s]
                             elif s==5:
                                 s_i_weight[s,i] = 1
                     
