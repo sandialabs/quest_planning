@@ -419,15 +419,14 @@ class ExplanOptimizer(Optimizer):
         # Discount factor with end effects 
         def discount_factor_end_eff_init(model, y):
             money_years = np.arange(base_currency_year,self.data_handler.years[-1]+1)
-            if self.data_handler.block_selection.lower() == 'Full_Year'.lower():
-                df_array = {self.data_handler.years[0]: 1}
-            else:
-                #df_array = {self.data_handler.years[n]: 1/((1+discount_rate) ** (n))
-                  #          for n in np.arange(0, np.size(self.data_handler.years)-1)}
-                df_array = {money_years[n]: 1/((1+discount_rate) ** (n))
-                            for n in np.arange(0, np.size(money_years)-1)}
-                df_array[money_years[-1]] = (sum(1/((1+discount_rate) ** (n))
-                                                for n in np.arange(np.size(money_years), np.size(money_years)+float(self.data_handler.end_effects))))
+            # Full_Year uses the same discounting and end effects as every other
+            # block (decision D3-4, 2026-12-13); it previously set df = 1.
+            #df_array = {self.data_handler.years[n]: 1/((1+discount_rate) ** (n))
+              #          for n in np.arange(0, np.size(self.data_handler.years)-1)}
+            df_array = {money_years[n]: 1/((1+discount_rate) ** (n))
+                        for n in np.arange(0, np.size(money_years)-1)}
+            df_array[money_years[-1]] = (sum(1/((1+discount_rate) ** (n))
+                                            for n in np.arange(np.size(money_years), np.size(money_years)+float(self.data_handler.end_effects))))
             #self.data_handler.scalars.loc['end_effects']['Value']
             return df_array[y]
         
@@ -444,11 +443,9 @@ class ExplanOptimizer(Optimizer):
         # Discount factor without end effects TODO: fix the calculation and disregard csv
         def discount_factor_init(model, y):
             money_years = np.arange(base_currency_year,self.data_handler.years[-1]+1)
-            if self.data_handler.block_selection.lower() == 'Full_Year'.lower():
-                df_array = {self.data_handler.years[0]: 1}
-            else:
-                df_array = {money_years[n]: 1/((1+discount_rate) ** (n))
-                            for n in np.arange(0, np.size(money_years))}
+            # Full_Year uses the same discounting as every other block (D3-4).
+            df_array = {money_years[n]: 1/((1+discount_rate) ** (n))
+                        for n in np.arange(0, np.size(money_years))}
             return df_array[y]
 
         '''

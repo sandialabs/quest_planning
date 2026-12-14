@@ -6,6 +6,7 @@ Authors: C. Newlun and W. Olis
 
 import pyomo.environ as pm
 import numpy as np
+import pandas as pd
 from pyomo.environ import inequality
 
 
@@ -159,6 +160,21 @@ class ExplanConstraints:
         # the peak block s = 5 has M_s = self._M_peak hours (24 or 168).
         self._rep_blocks = ('repr_3days_season', 'repr_3days_season_linked',
                             'repr_weeks', 'repr_weeks_linked')
+        # Full_Year: one chronological block t = 0..M-1 (M = 8760).  The season
+        # label s of hour t is not monotonic (December is s = 1 again), so all
+        # hour-to-hour coupling uses the position t and looks the label up in
+        # self._fy_s (t -> s, including t = M -> season of the last hour, the
+        # same key that explan_optimizer appends to soc_s_i).
+        self._fy_s = None
+        if self._block == 'full_year':
+            _sm = data_handler.season_map
+            _sm = _sm[_sm.columns[0]] if isinstance(_sm, pd.DataFrame) else _sm
+            _vals = [int(v) for v in np.asarray(_sm).ravel()]
+            self._fy_s = dict(enumerate(_vals))
+            self._fy_s[len(_vals)] = _vals[-1]
+        # Blocks that use the uniform SOC convention (cSOCreset / cSOCeodmax /
+        # cSOCterm, SOC bounds over soc_s_i).
+        self._uniform_blocks = self._rep_blocks + ('full_year',)
         self._linked = self._block in ('repr_3days_season_linked', 'repr_weeks_linked')
         self._M_peak = 168 if self._block in ('repr_weeks', 'repr_weeks_linked') else 24
 
@@ -239,7 +255,7 @@ class ExplanConstraints:
 
         # SOC bounds.  Representative blocks bound every SOC index including the
         # terminal index i = M_s (Issue 2); other blocks keep S_I unchanged.
-        _soc_idx = model.soc_s_i if self._block in self._rep_blocks else model.S_I
+        _soc_idx = model.soc_s_i if self._block in self._uniform_blocks else model.S_I
         model.cChDsch = pm.Constraint(
             model.B_G_sto, model.Y, model.S_I, rule=self.cChDsch)
         model.cSOCmax = pm.Constraint(
@@ -569,45 +585,20 @@ class ExplanConstraints:
         block = self._block
 
         if block == 'full_year':
-            delta = 1
-            if (b, g) in model.B_G_ldes:
-                if i == 0:
-                    # Every year's first season (s=1) starts at ini_level (no free energy).
-                    # All other season-starts use terminal_level.
-                    reset = self.ini_level if y == self._first_year else self.terminal_level
-                    return model.SOC[b, g, y, s, i] == reset * model.Store[b, g, y]
-                elif i == self.data_handler.M:
-                    return model.SOC[b, g, y, s, i] >= self.terminal_level * model.Store[b, g, y]
-                elif i in self._first_hr_set:
-                    if s != 1:
-                        SOCpre = model.SOC[b, g, y, s - 1, i - 1]
-                        return model.SOC[b, g, y, s, i] == SOCpre + (model.rte_eff[g] * model.Pcha[b, g, y, s, i] - model.Pdis[b, g, y, s, i]) * delta
-                    elif i == self.first_hr[-1]:
-                        SOCpre = model.SOC[b, g, y, 4, i - 1]
-                        return model.SOC[b, g, y, s, i] == SOCpre + (model.rte_eff[g] * model.Pcha[b, g, y, s, i] - model.Pdis[b, g, y, s, i]) * delta
-                else:
-                    SOCpre = model.SOC[b, g, y, s, i - 1]
-                    return model.SOC[b, g, y, s, i] == SOCpre + (model.rte_eff[g] * model.Pcha[b, g, y, s, i] - model.Pdis[b, g, y, s, i]) * delta
-            else:
-                if i in self.start_hr or i == 0:
-                    # First day of each year (i=0, s=1) → ini_level; all other day-starts → terminal_level.
-                    if i == 0 and s == 1:
-                        reset = self.ini_level
-                    else:
-                        reset = self.terminal_level
-                    return model.SOC[b, g, y, s, i] == reset * model.Store[b, g, y]
-                elif i in self.last_hr:
-                    return model.SOC[b, g, y, s, i] >= self.terminal_level * model.Store[b, g, y]
-                elif i in self._first_hr_set:
-                    if s != 1:
-                        SOCpre = model.SOC[b, g, y, s - 1, i - 1]
-                        return model.SOC[b, g, y, s, i] == SOCpre + (model.rte_eff[g] * model.Pcha[b, g, y, s, i] - model.Pdis[b, g, y, s, i]) * delta
-                    elif i == self.first_hr[-1]:
-                        SOCpre = model.SOC[b, g, y, 4, i - 1]
-                        return model.SOC[b, g, y, s, i] == SOCpre + (model.rte_eff[g] * model.Pcha[b, g, y, s, i] - model.Pdis[b, g, y, s, i]) * delta
-                else:
-                    SOCpre = model.SOC[b, g, y, s, i - 1]
-                    return model.SOC[b, g, y, s, i] == SOCpre + (model.rte_eff[g] * model.Pcha[b, g, y, s, i] - model.Pdis[b, g, y, s, i]) * delta
+            # One chronological block, t = i = 0..M-1 (M = 8760), uniform
+            # convention: SOC[s(t),t] is the SOC at the START of hour t.
+            #     SOC[s(t+1),t+1] = SOC[s(t),t] + rte*Pcha[t] - Pdis[t]
+            # The season label of hour t+1 comes from self._fy_s, so the
+            # December wrap (s = 4 -> 1) is handled.  Resets, day-end bounds
+            # and the terminal bound are in cSOCreset / cSOCeodmax / cSOCterm.
+            M = self.data_handler.M
+            flow = model.rte_eff[g] * model.Pcha[b, g, y, s, i] - model.Pdis[b, g, y, s, i]
+            if ((b, g) not in model.B_G_ldes
+                    and (i + 1) % 24 == 0 and (i + 1) < M):
+                # Non-LDES day-end (daily resets, decision D3-2): SOC[t+1] is
+                # the next day's reset, so the end-of-day energy is an expression.
+                return model.SOC[b, g, y, s, i] + flow >= self.terminal_level * model.Store[b, g, y]
+            return model.SOC[b, g, y, self._fy_s[i + 1], i + 1] == model.SOC[b, g, y, s, i] + flow
 
         elif block == 'peak_week_season':
             delta = 1
@@ -722,6 +713,9 @@ class ExplanConstraints:
             Linked blocks:    SOC[1,0] = ini_level * Store
                               SOC[s,0] = SOC_inter[s-1]           s = 2,3,4
                               SOC[5,0] = terminal_level * Store   (peak block)
+        Full_Year (one chronological block, t = i):
+            LDES:     SOC[t=0] = ini_level * Store (no other reset)
+            Non-LDES: SOC[t=24d] = L * Store, L = ini_level if d = 0 else terminal_level
 
         Indexed over B_G_sto x Y x S_I.  Other blocks return Skip (their
         resets remain inside cSOC_old).
@@ -729,8 +723,18 @@ class ExplanConstraints:
         if (b, g) not in self.storage_tuple:
             return pm.Constraint.Skip
         block = self._block
-        if block not in self._rep_blocks:
+        if block not in self._uniform_blocks:
             return pm.Constraint.Skip
+
+        if block == 'full_year':
+            if (b, g) in model.B_G_ldes:
+                if i != 0:
+                    return pm.Constraint.Skip
+                return model.SOC[b, g, y, s, 0] == self.ini_level * model.Store[b, g, y]
+            if i % 24 != 0:
+                return pm.Constraint.Skip
+            level = self.ini_level if i == 0 else self.terminal_level
+            return model.SOC[b, g, y, s, i] == level * model.Store[b, g, y]
 
         if (b, g) in model.B_G_ldes:
             if i != 0:
@@ -754,13 +758,14 @@ class ExplanConstraints:
             SOC[s,i] + rte*Pcha[s,i] - Pdis[s,i] <= soc_max * Store
 
         The last day of each block is bounded through SOC[s,M_s] by cSOCmax.
-        Indexed over B_G_sto x Y x S_I; representative blocks only.
+        Full_Year: day-ends i = 23, 47, ..., 8735 (M_s = 8760).
+        Indexed over B_G_sto x Y x S_I; representative blocks and Full_Year.
         '''
         if (b, g) not in self.storage_tuple or (b, g) in model.B_G_ldes:
             return pm.Constraint.Skip
-        if self._block not in self._rep_blocks:
+        if self._block not in self._uniform_blocks:
             return pm.Constraint.Skip
-        M_s = self._M_s(s)
+        M_s = self.data_handler.M if self._block == 'full_year' else self._M_s(s)
         if not ((i + 1) % 24 == 0 and (i + 1) < M_s):
             return pm.Constraint.Skip
         flow = model.rte_eff[g] * model.Pcha[b, g, y, s, i] - model.Pdis[b, g, y, s, i]
@@ -778,12 +783,20 @@ class ExplanConstraints:
         seasons 1-4 are skipped: their end state enters SOC_inter (cSOCinter)
         and the year-end bound is cSOCannual.  No dynamics are written here
         (SOC[M_s] is defined by cSOC_old).
+        Full_Year: one terminal point for all storage,
+            SOC[s(M), M] >= terminal_level * Store   (M = 8760; LDES annual balance),
+        written once, for s = s(M); other s return Skip.
 
         Indexed over B_G_sto x Y x S.
         '''
         if (b, g) not in self.storage_tuple:
             return pm.Constraint.Skip
         block = self._block
+        if block == 'full_year':
+            M = self.data_handler.M
+            if s != self._fy_s[M]:
+                return pm.Constraint.Skip
+            return model.SOC[b, g, y, s, M] >= self.terminal_level * model.Store[b, g, y]
         if block not in self._rep_blocks:
             return pm.Constraint.Skip
         if self._linked and (b, g) in model.B_G_ldes and s in (1, 2, 3, 4):
@@ -989,16 +1002,12 @@ class ExplanConstraints:
         if (b, g) not in self.thermal_tuple:
             return pm.Constraint.Skip
         if self._block == 'full_year':
+            # Chronological predecessor (t-1) with its own season label; the
+            # previous season-boundary branches indexed P_gen at (s, t) pairs
+            # that are not in S_I (KeyError) and mishandled the December wrap.
             if i == 0:
                 return pm.Constraint.Skip
-            if i in self.last_hr and s != 4:
-                P_diff = model.P_gen[b, g, y, s, i] - model.P_gen[b, g, y, s+1, self.first_hr[s-1]]
-            elif i in self.last_hr and s == 4:
-                P_diff = model.P_gen[b, g, y, s, i] - model.P_gen[b, g, y, 1, self.last_hr[0]]
-            elif i in self.first_hr and s != 1:
-                P_diff = model.P_gen[b, g, y, s-1, self.last_hr[s-1]] - model.P_gen[b, g, y, s, i]
-            else:
-                P_diff = model.P_gen[b, g, y, s, i] - model.P_gen[b, g, y, s, i-1]
+            P_diff = model.P_gen[b, g, y, s, i] - model.P_gen[b, g, y, self._fy_s[i - 1], i - 1]
             return P_diff <= model.G_ramp[g] * model.P_cap_total[b, g, y]
         else:
             if i == 0:
@@ -1014,7 +1023,8 @@ class ExplanConstraints:
             return pm.Constraint.Skip
         if i == 0:
             return pm.Constraint.Skip
-        P_diff = model.P_gen[b, g, y, s, i-1] - model.P_gen[b, g, y, s, i]
+        s_prev = self._fy_s[i - 1] if self._block == 'full_year' else s
+        P_diff = model.P_gen[b, g, y, s_prev, i-1] - model.P_gen[b, g, y, s, i]
         return P_diff <= model.G_ramp[g] * model.P_cap_total[b, g, y]
 
     def cPRegMax(self, model, b, g, y, s, i):
@@ -1803,23 +1813,19 @@ class ExplanConstraints:
         if (b, g) in model.B_G_LL_sto:
             return pm.Constraint.Skip
         if (b, g) in self.cand_tuple:
-            if self.data_handler.block_selection.lower() == 'Full_Year'.lower():
-                if self.data_handler.ldes_switch is False and (b, g) in model.B_G_ldes:
-                    return model.G_inv[b, g, y] <= 0
+            # Full_Year previously allowed 20*CandCap per bus; it now uses the
+            # same caps as every other block (decision D3-4, 2026-12-13).
+            if self.data_handler.ldes_switch is False and (b, g) in model.B_G_ldes:
+                return model.G_inv[b, g, y] <= 0
+            else:
+                if len(self.data_handler.years) == 1:
+                    # Single-year run: use the normal annual cap (year_gap=1 × CandCap).
+                    # The 20× terminal-year relaxation is inappropriate for single-year snapshots.
+                    return model.G_inv[b, g, y] <= model.year_gap_array[y]*model.P_cap_cand[g]
+                elif y == model.Y.at(-1):
+                    return model.G_inv[b, g, y] <= 20*model.P_cap_cand[g] #relax constraint for now...
                 else:
-                    return model.G_inv[b, g, y] <= 20*model.P_cap_cand[g]#relax constraint for now
-            else:                
-                if self.data_handler.ldes_switch is False and (b, g) in model.B_G_ldes:
-                    return model.G_inv[b, g, y] <= 0
-                else:
-                    if len(self.data_handler.years) == 1:
-                        # Single-year run: use the normal annual cap (year_gap=1 × CandCap).
-                        # The 20× terminal-year relaxation is inappropriate for single-year snapshots.
-                        return model.G_inv[b, g, y] <= model.year_gap_array[y]*model.P_cap_cand[g]
-                    elif y == model.Y.at(-1):
-                        return model.G_inv[b, g, y] <= 20*model.P_cap_cand[g] #relax constraint for now...
-                    else:
-                        return model.G_inv[b, g, y] <= model.year_gap_array[y]*model.P_cap_cand[g]
+                    return model.G_inv[b, g, y] <= model.year_gap_array[y]*model.P_cap_cand[g]
         else:
             return pm.Constraint.Skip
 

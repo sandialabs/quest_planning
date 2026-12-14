@@ -736,10 +736,32 @@ class ExplanResultsViewer():
         writer = pd.ExcelWriter(
             filename)  # , engine='xlsxwriter')
 
+        # Full_Year (8,760 h): Excel cannot hold the hourly sheets (16,384-column
+        # limit; get_results() puts hours in columns) and writing them is slow.
+        # Hourly dispatch variables are written as compressed long-format CSV
+        # (b, g, y, s, i, Value) under hourly_results/; capacity and cost sheets
+        # stay in results_summary.xlsx.  Reserve variables fixed at 0
+        # (reserves_option False) are skipped.  Other blocks are unchanged.
+        full_year = self.data_handler.block_selection.lower() in ('full_year', 'full_year_my')
+        hourly = ('P_gen', 'P_Reg', 'P_Flex', 'P_Spin', 'Pcha', 'Pdis', 'PF',
+                  'SOC', 'Curt', 'theta', 'LNS')
+        reserves = ('P_Reg', 'P_Flex', 'P_Spin')
+        if full_year:
+            hourly_dir = os.path.join(self.folder_path, 'hourly_results')
+            os.makedirs(hourly_dir, exist_ok=True)
+
         for key in self.rd.keys():
             df = self.rd[key]  # pd.DataFrame()
-            if df.empty == False:
-                df.to_excel(writer, sheet_name=key)
+            if df.empty:
+                continue
+            if full_year and key in hourly:
+                if key in reserves and not getattr(self.data_handler, 'reserves_option', True):
+                    continue
+                long_df = df.stack().rename('Value').to_frame()
+                long_df.to_csv(os.path.join(hourly_dir, f'{key}.csv.gz'),
+                               compression='gzip')
+                continue
+            df.to_excel(writer, sheet_name=key)
         writer.close()
         # writer.save()
         # print('Pyomo results exported to Excel')
