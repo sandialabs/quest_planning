@@ -705,7 +705,10 @@ class ExplanDataHandler():
         ----------
         value : list of dict or None
             Each dict must have the keys ``tech`` (str, matching the ``Tech``
-            column in ``gen.csv``) and ``rte`` (float, 0–1 exclusive).
+            column in ``gen.csv``) and ``rte`` (float, 0 < rte <= 1).  Other
+            keys, a value outside (0, 1] and a tech listed twice raise
+            ValueError.  A tech that matches no unit raises ValueError later,
+            in ExplanOptimizer (model.rte_eff patch).
             Pass ``None`` (or omit the ``rte_override`` YAML key entirely) to
             disable overrides and use storage.csv values as-is.
 
@@ -715,7 +718,16 @@ class ExplanDataHandler():
                   - tech: REF_X_Cand
                     rte: 0.70
         """
-        self.rte_override = value
+        if value:
+            for item in value:
+                if not isinstance(item, dict) or set(item) != {'tech', 'rte'}:
+                    raise ValueError(f'rte_override entry {item!r} must have exactly the keys tech and rte')
+                if not 0.0 < float(item['rte']) <= 1.0:
+                    raise ValueError(f'rte_override rte must satisfy 0 < rte <= 1: {item!r}')
+            techs = [item['tech'] for item in value]
+            if len(techs) != len(set(techs)):
+                raise ValueError(f'rte_override lists a tech more than once: {techs}')
+        self.rte_override = value or None
 
     # ********************Large Load Integration******************************
     def set_large_load_option(self,value):
