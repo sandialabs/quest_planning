@@ -152,8 +152,8 @@ class ExplanDataHandler():
         # Drop units with Cap = 0 and no allowed investment (see _prune_inactive_units).
         self.prune_inactive_units = False
 
-        # Per-technology storage energy CAPEX override ($/kWh, all years); see
-        # set_storage_capex_override().  None = use capex_es*.csv as-is.
+        # Per-technology storage CAPEX override (power $/kW and/or energy $/kWh,
+        # all years); see set_storage_capex_override().  None = use capex_es*.csv as-is.
         self.storage_capex_override = None
 
 
@@ -619,35 +619,79 @@ class ExplanDataHandler():
               f"{len(gen) - len(pruned_nums)} remain")
 
     def set_storage_capex_override(self, value):
-        """Set per-technology storage energy CAPEX overrides (YAML storage_capex_override).
+        """Set per-technology storage CAPEX overrides (YAML storage_capex_override).
 
-        Replaces the ``Energy`` row of the selected capex_es*.csv for the named
-        technologies with a constant value in every year, inside
-        capex_es_energy_par_adjust().  It therefore reaches every use of
-        ``model.C_g_es_energy``: investment cost, the lifetime replacement cost
-        and the ITC term.  Power CAPEX, FOM and all other data are unchanged.
-        Used by the MDME energy-cost sweep (Experiment 1b).
+        Replaces the ``Energy`` and/or ``Power`` row of the selected capex_es*.csv
+        for the named technologies with a constant value in every year, inside
+        capex_es_energy_par_adjust() / capex_es_pwr_par_adjust().  It therefore
+        reaches every use of ``model.C_g_es_energy`` and ``model.C_g_es_pwr``:
+        investment cost, the lifetime replacement cost and the ITC term.  FOM,
+        VOM, RTE, duration, lifetime and all other data are unchanged.
+        Used by the Experiment 1b storage cost sweeps (change (y): energy;
+        change (z): optional power).
 
         Parameters
         ----------
         value : list of dict or None
             Each dict has ``tech`` (str, ``Tech`` in gen.csv / ``Tech_name`` in
-            capex_es.csv) and ``energy`` (float, $/kWh, same units as the csv).
-            None (or the YAML key omitted) disables overrides.
+            capex_es.csv) and at least one of ``energy`` (float, $/kWh) and
+            ``power`` (float, $/kW), in the same units as the csv.  A key that is
+            omitted leaves that row as in the csv.  None (or the YAML key omitted)
+            disables overrides.
 
             Example (YAML)::
 
                 storage_capex_override:
                   - tech: MDME_C2_Cand
                     energy: 25.0
+                  - tech: SDHE_Cand
+                    power: 300.0
+                    energy: 150.0
         """
         if value:
             for item in value:
-                if set(item) != {'tech', 'energy'}:
-                    raise ValueError(f'storage_capex_override entry {item!r} must have keys tech and energy')
-                if float(item['energy']) < 0:
-                    raise ValueError(f'storage_capex_override energy must be >= 0: {item!r}')
+                keys = set(item)
+                if 'tech' not in keys or not keys - {'tech'} or not keys <= {'tech', 'energy', 'power'}:
+                    raise ValueError(f'storage_capex_override entry {item!r} must have key tech and '
+                                     f'one or both of energy, power (no other keys)')
+                for k in ('energy', 'power'):
+                    if k in item and float(item[k]) < 0:
+                        raise ValueError(f'storage_capex_override {k} must be >= 0: {item!r}')
+            techs = [item['tech'] for item in value]
+            if len(techs) != len(set(techs)):
+                raise ValueError(f'storage_capex_override lists a tech more than once: {techs}')
         self.storage_capex_override = value or None
+
+    def _apply_storage_capex_override(self, capex_es_df, cost):
+        """Apply storage_capex_override to the Power or Energy rows of a capex_es frame.
+
+        Parameters
+        ----------
+        capex_es_df : pandas.DataFrame
+            capex_es*.csv rows already filtered to one ``Cost`` type (column dropped).
+        cost : str
+            ``'Power'`` (override key ``power``, $/kW) or ``'Energy'`` (key ``energy``, $/kWh).
+
+        Returns
+        -------
+        capex_es_df : pandas.DataFrame
+            Copy with the named techs set to a constant in every year column
+            (unchanged object if there are no overrides for this cost type).
+        """
+        key = {'Power': 'power', 'Energy': 'energy'}[cost]
+        unit = {'Power': '$/kW', 'Energy': '$/kWh'}[cost]
+        items = [item for item in (self.storage_capex_override or []) if key in item]
+        if not items:
+            return capex_es_df
+        capex_es_df = capex_es_df.copy()
+        year_cols = [c for c in capex_es_df.columns if str(c).isdigit()]
+        for item in items:
+            rows = capex_es_df['Tech_name'] == item['tech']
+            if not rows.any():
+                raise ValueError(f"storage_capex_override: tech {item['tech']!r} not in capex_es ({cost} rows)")
+            capex_es_df.loc[rows, year_cols] = float(item[key])
+            print(f"storage_capex_override: {item['tech']} {key} CAPEX = {float(item[key])} {unit} (all years)")
+        return capex_es_df
 
     def set_rte_override(self, value):
         """Set per-technology RTE overrides loaded from YAML rte_override key.
@@ -3612,6 +3656,8 @@ class ExplanDataHandler():
             
         capex_es_df = capex_es_df[capex_es_df['Cost'] == 'Power']
         capex_es_df = capex_es_df.drop(['Cost'], axis=1)
+        # Constant power CAPEX override for named techs (all year columns); change (z).
+        capex_es_df = self._apply_storage_capex_override(capex_es_df, 'Power')
         years = self.years
         bus_tech_nums = self.load_data[self.index('gen')][[
             'Bus_num', 'Gen_num', 'Gen_name', 'Tech_Num']]
@@ -3659,16 +3705,8 @@ class ExplanDataHandler():
                              f"Accepted values: 'Base', 'Mid', 'Low', 'High'.")
         capex_es_df = capex_es_df[capex_es_df['Cost'] == 'Energy']
         capex_es_df = capex_es_df.drop(['Cost'], axis=1)
-        if self.storage_capex_override:
-            # Constant energy CAPEX override for named techs (all year columns).
-            capex_es_df = capex_es_df.copy()
-            year_cols = [c for c in capex_es_df.columns if str(c).isdigit()]
-            for item in self.storage_capex_override:
-                rows = capex_es_df['Tech_name'] == item['tech']
-                if not rows.any():
-                    raise ValueError(f"storage_capex_override: tech {item['tech']!r} not in capex_es (Energy rows)")
-                capex_es_df.loc[rows, year_cols] = float(item['energy'])
-                print(f"storage_capex_override: {item['tech']} energy CAPEX = {float(item['energy'])} $/kWh (all years)")
+        # Constant energy CAPEX override for named techs (all year columns); change (y).
+        capex_es_df = self._apply_storage_capex_override(capex_es_df, 'Energy')
         years = self.years
         bus_tech_nums = self.load_data[self.index('gen')][[
             'Bus_num', 'Gen_num', 'Gen_name', 'Tech_Num']]
