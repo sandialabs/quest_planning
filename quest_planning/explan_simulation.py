@@ -52,6 +52,7 @@ class Explan:
         d.set_transmission_expansion(config['trans_expansion'])
         d.set_years_hours(config['years'])
         d.set_block_selection(config['block_selection'])
+        d.set_repr_weeks_chrono(config.get('repr_weeks_chrono'))
         d.set_es_cost(config['es_cost'])
         d.set_ldes_switch(config['ldes_switch'])
         d.set_load_profile(config['load_forecast'])

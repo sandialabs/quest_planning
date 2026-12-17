@@ -141,7 +141,9 @@ class ExplanConstraints:
             self._block = 'peak_week_season'
         elif _bs == 'repr_weeks':
             self._block = 'repr_weeks'
-        elif _bs == 'repr_weeks_linked':
+        elif _bs in ('repr_weeks_linked', 'repr_weeks_chrono_linked'):
+            # Repr_Weeks_Chrono_Linked differs from Repr_Weeks_Linked only in
+            # its input data (real weeks); the SOC formulation is identical.
             self._block = 'repr_weeks_linked'
         elif _bs == 'repr_3days_season':
             self._block = 'repr_3days_season'

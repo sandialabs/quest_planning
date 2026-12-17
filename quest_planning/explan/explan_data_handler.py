@@ -44,6 +44,13 @@ class ExplanDataHandler():
         self.season_time_duration = None
         self.dt_info = None
         self.season_map = None
+        # Repr_Weeks_Chrono_Linked options (set_repr_weeks_chrono) and the
+        # selection it produces (construct_load_blocks).
+        self.repr_weeks_chrono = {'method': 'medoid', 'energy_tol': 0.03, 'tol_step': 0.01}
+        self.repr_weeks_chrono_dates = None
+        self.repr_weeks_chrono_dt = None
+        self.repr_weeks_chrono_weights = None
+        self.repr_weeks_chrono_load_scale = None
         self.year_gap = None
         self.discount_rate = None
         self.base_currency_year = None
@@ -259,6 +266,10 @@ class ExplanDataHandler():
             # Repr_Weeks_Linked adds cross-season LDES SOC linking (same
             # formulation as Repr_3Days_Season_Linked).
             self.M = 168
+        elif self.block_selection.lower() == 'repr_weeks_chrono_linked':
+            # 4 real (chronological) weeks, one per season, + 1 peak week,
+            # 168 h each; same SOC formulation as Repr_Weeks_Linked.
+            self.M = 168
         else:
             self.M = 168
     
@@ -353,6 +364,152 @@ class ExplanDataHandler():
             behaviour).
         """
         self.load_base_year = int(value) if value is not None else None
+
+    def set_repr_weeks_chrono(self, value):
+        """Set the options of the Repr_Weeks_Chrono_Linked block.
+
+        Parameters
+        ----------
+        value : dict or None
+            YAML block ``repr_weeks_chrono``.  Keys (all optional):
+
+            - ``method`` : str, ``'medoid'`` (the only method).
+            - ``energy_tol`` : float >= 0, initial tolerance on the
+              seasonal wind, solar and load energy of the chosen week
+              (default 0.03).
+            - ``tol_step`` : float > 0, tolerance increment used when no
+              week satisfies the tolerance (default 0.01).
+
+            ``None`` keeps the defaults.  Unknown keys or values raise
+            ``ValueError``.  Must be called after ``set_block_selection``;
+            a warning is logged when options are given for another block.
+        """
+        opts = {'method': 'medoid', 'energy_tol': 0.03, 'tol_step': 0.01}
+        if value is not None:
+            if not isinstance(value, dict):
+                raise ValueError(f'repr_weeks_chrono must be a mapping, got {value!r}')
+            unknown = set(value) - set(opts)
+            if unknown:
+                raise ValueError(f'repr_weeks_chrono: unknown key(s) {sorted(unknown)}; '
+                                 f'allowed {sorted(opts)}')
+            opts.update(value)
+            if str(opts['method']).lower() != 'medoid':
+                raise ValueError(f"repr_weeks_chrono.method must be 'medoid', got {opts['method']!r}")
+            opts['method'] = 'medoid'
+            opts['energy_tol'] = float(opts['energy_tol'])
+            opts['tol_step'] = float(opts['tol_step'])
+            if opts['energy_tol'] < 0 or opts['tol_step'] <= 0:
+                raise ValueError('repr_weeks_chrono: energy_tol must be >= 0 and tol_step > 0, '
+                                 f"got {opts['energy_tol']}, {opts['tol_step']}")
+            if str(getattr(self, 'block_selection', '')).lower() != 'repr_weeks_chrono_linked':
+                logging.warning('repr_weeks_chrono is set but block_selection is %s; the options are ignored.',
+                                getattr(self, 'block_selection', None))
+        self.repr_weeks_chrono = opts
+
+    def _select_chrono_weeks(self, load_df):
+        """Select one real week per season for Repr_Weeks_Chrono_Linked.
+
+        Candidates are all 7-day windows of consecutive days that lie inside
+        one contiguous segment of season s (months 12,1,2 / 3-5 / 6-8 / 9-11;
+        season 1 is two segments, Jan-Feb and Dec, and no window wraps the
+        year end), with every day as a start, excluding the 7 peak-week days.
+
+        Features per hour (each divided by its annual standard deviation):
+        system load, mean wind_cand CF, mean solar_cand CF (units in
+        ``tech_nums``).  Each candidate is the 168 x 3 feature vector x_w.
+
+        With n_s = (days of season s, excluding peak-week days) / 7, a week is
+        eligible at tolerance tol if, for f in {load, wind, solar},
+
+            |n_s * E_f(w) / E_f(season s) - 1| <= tol.
+
+        tol starts at ``energy_tol`` and increases by ``tol_step`` until at
+        least one week is eligible.  The chosen week is the eligible week
+        nearest the mean of all candidates, argmin_w ||x_w - mean(x)||^2
+        (the medoid for squared Euclidean distance).
+
+        Parameters
+        ----------
+        load_df : DataFrame
+            Base-year load with 'datetime', 'day' (date) and the load column.
+
+        Returns
+        -------
+        dict
+            {s: (list of 7 dates, n_s, tol used, number eligible)} for s = 1..4.
+        """
+        seasons = [1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 1]
+        month_to_season = dict(zip(range(1, 13), seasons))
+        ldf = load_df.sort_values('datetime')
+        ts = pd.DatetimeIndex(ldf['datetime'])
+        L = ldf[self.load_forecast].to_numpy(dtype=float)
+
+        def cf(index_name, tech_type):
+            df = self.load_data[self.index(index_name)].copy()
+            df['_dt'] = pd.to_datetime(df['datetime'], format='mixed')
+            df = df.set_index('_dt')
+            df.columns = [str(c) for c in df.columns]
+            cols = [str(int(g)) for g in self.tech_nums[tech_type]]
+            missing = [c for c in cols if c not in df.columns]
+            if missing:
+                raise ValueError(f'{index_name}.csv has no profile column for Gen_num(s) {missing}')
+            if not cols:
+                return None
+            s = df[cols].astype(float).mean(axis=1)
+            s = s.reindex(ts)
+            if s.isna().any():
+                raise ValueError(f'{index_name}.csv is missing {int(s.isna().sum())} load hours')
+            return s.to_numpy()
+
+        feats = {'load': L}
+        for name, idx_name, tt in (('wind', 'wind_cand', 'wind_can'), ('solar', 'solar_cand', 'upv_can')):
+            v = cf(idx_name, tt)
+            if v is not None:
+                feats[name] = v
+        scale = {k: (v.std() if v.std() > 0 else 1.0) for k, v in feats.items()}
+
+        day_hours = {}
+        for h, d in enumerate(ts.date):
+            day_hours.setdefault(d, []).append(h)
+        peak = set(self.repr_weeks_peak_dates)
+        tol0, step = self.repr_weeks_chrono['energy_tol'], self.repr_weeks_chrono['tol_step']
+        chosen = {}
+        for s in (1, 2, 3, 4):
+            days = sorted(d for d in day_hours if month_to_season[d.month] == s and d not in peak)
+            if len(days) < 7:
+                raise ValueError(f'Repr_Weeks_Chrono_Linked: season {s} has {len(days)} days (< 7)')
+            bad = [d for d in days if len(day_hours[d]) != 24]
+            if bad:
+                raise ValueError(f'Repr_Weeks_Chrono_Linked: days without 24 hours in season {s}: {bad[:3]}')
+            segs, cur = [], [days[0]]
+            for a, b in zip(days, days[1:]):
+                if (b - a).days == 1:
+                    cur.append(b)
+                else:
+                    segs.append(cur)
+                    cur = [b]
+            segs.append(cur)
+            cands = [seg[k:k + 7] for seg in segs for k in range(len(seg) - 6)]
+            if not cands:
+                raise ValueError(f'Repr_Weeks_Chrono_Linked: season {s} has no 7-day window')
+            hrs = [np.concatenate([day_hours[d] for d in c]) for c in cands]
+            s_hrs = np.concatenate([day_hours[d] for d in days])
+            n_s = len(days) / 7.0
+            X = np.array([np.concatenate([feats[k][h] / scale[k] for k in feats]) for h in hrs])
+            dist = ((X - X.mean(axis=0)) ** 2).sum(axis=1)
+            err = np.max([[abs(n_s * feats[k][h].sum() / feats[k][s_hrs].sum() - 1) for h in hrs]
+                          for k in feats], axis=0)
+            k = 0
+            while not np.any(err <= tol0 + k * step + 1e-12):
+                k += 1
+            tol = tol0 + k * step
+            ok = err <= tol + 1e-12
+            idx = int(np.argmin(np.where(ok, dist, np.inf)))
+            chosen[s] = (cands[idx], n_s, tol, int(ok.sum()))
+            print(f'Repr_Weeks_Chrono_Linked season {s}: week {cands[idx][0]} to {cands[idx][-1]} '
+                  f'({len(cands)} candidates, {int(ok.sum())} eligible at energy tolerance {tol:.2f}), '
+                  f'n_s = {n_s:.4f}')
+        return chosen
 
     def set_ldes_switch(self,value):
         """Set the ldes_switch"""
@@ -821,6 +978,8 @@ class ExplanDataHandler():
         return self.processed_ll
     
     def construct_load_blocks_ll(self,ll):
+        if self.block_selection.lower() == 'repr_weeks_chrono_linked':
+            raise NotImplementedError('Repr_Weeks_Chrono_Linked is not implemented for large loads (large_load_option).')
         #for ll in self.processed_ll:
         load_df = ll['profile_df']
         #print(load_df)
@@ -1915,6 +2074,9 @@ class ExplanDataHandler():
         #If entire load forecast is provided (e.g. all years are provided)
         try:
             if len(years) > 1:
+                if self.block_selection.lower() == 'repr_weeks_chrono_linked':
+                    raise NotImplementedError('Repr_Weeks_Chrono_Linked supports only a single-year load '
+                                              'profile (load.csv with one year).')
     
                 if self.block_selection.lower() == 'Peak_day'.lower():
                     sim_block = pd.DataFrame()
@@ -2476,7 +2638,77 @@ class ExplanDataHandler():
                     
                     season_time_duration = s_i_weight
                     dt_info = None
-                    
+
+                elif self.block_selection.lower() == 'repr_weeks_chrono_linked':
+                    # One real (chronological) week per season s = 1..4, chosen by
+                    # _select_chrono_weeks, + the actual peak summer week (s = 5),
+                    # 168 h each.  Weights n_s = season days (excl. peak week) / 7,
+                    # peak week 1; sum_s 168 n_s + 168 = hours in the data year.
+                    # Load of week s is scaled by
+                    #   k_s = E_s / (n_s * E_week_s)
+                    # (E_s = season-s load energy excl. peak-week days), so seasonal
+                    # load energy is exact (as change (x) for Repr_3Days).  The
+                    # renewable profiles are taken from the same dates, unscaled
+                    # (ren_profile_par_adj).
+                    sim_block = pd.DataFrame()
+                    seasons = [1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 1]
+                    month_to_season = dict(zip(range(1, 13), seasons))
+                    load_dfc = load_df.copy()
+                    load_dfc['s'] = load_dfc['month'].map(month_to_season)
+                    # Peak week: same rule as Repr_Weeks(_Linked) above.
+                    load_dfc_summer = load_dfc.loc[load_dfc['s'] == 3]
+                    peak_day = load_dfc_summer.loc[load_dfc_summer[self.load_forecast] ==
+                                                   np.max(load_dfc_summer[self.load_forecast])]['day'].values[0]
+                    start_of_week = peak_day - datetime.timedelta(days=peak_day.isoweekday())
+                    self.repr_weeks_peak_dates = [start_of_week + datetime.timedelta(days=d) for d in range(7)]
+
+                    chosen = self._select_chrono_weeks(load_dfc)
+                    weeks = [chosen[s][0] for s in (1, 2, 3, 4)] + [list(self.repr_weeks_peak_dates)]
+                    rep_weight, rep_scale = {}, {}
+                    base_parts, block_dt = [], []
+                    for s, wk in enumerate(weeks, start=1):
+                        prof = load_dfc.loc[load_dfc['day'].isin(wk)].sort_values('datetime')
+                        if len(prof) != 168:
+                            raise ValueError(f'Repr_Weeks_Chrono_Linked: block {s} has {len(prof)} load hours; expected 168')
+                        if s <= 4:
+                            n_s = chosen[s][1]
+                            peak_set = set(self.repr_weeks_peak_dates)
+                            in_season = load_dfc.loc[(load_dfc['s'] == s) & (~load_dfc['day'].isin(peak_set))]
+                            e_s = float(in_season[self.load_forecast].sum())
+                            e_w = float(prof[self.load_forecast].sum())
+                            rep_weight[s] = n_s
+                            rep_scale[s] = e_s / (n_s * e_w)
+                        else:
+                            rep_weight[s] = 1.0
+                            rep_scale[s] = 1.0
+                        base_parts.append(rep_scale[s] * prof[self.load_forecast].to_numpy(dtype=float))
+                        block_dt.extend(list(pd.DatetimeIndex(prof['datetime'])))
+                        print(f'Repr_Weeks_Chrono_Linked block {s}: {wk[0]} to {wk[-1]}, '
+                              f'weight {rep_weight[s]:.4f}, load scale k_s = {rep_scale[s]:.4f}')
+                    base_block = pd.Series(np.concatenate(base_parts))
+                    _hours = 168 * sum(rep_weight.values())
+                    if abs(_hours - 24 * load_dfc['day'].nunique()) > 1e-6:
+                        raise ValueError(f'Repr_Weeks_Chrono_Linked weights cover {_hours} h; '
+                                         f"expected {24 * load_dfc['day'].nunique()}")
+                    self.repr_weeks_chrono_dates = {s: list(wk) for s, wk in enumerate(weeks, start=1)}
+                    self.repr_weeks_chrono_dt = block_dt
+                    self.repr_weeks_chrono_weights = dict(rep_weight)
+                    self.repr_weeks_chrono_load_scale = dict(rep_scale)
+
+                    self.set_years_hours(self.years)
+                    _anchor = self.load_base_year if self.load_base_year is not None else self.years[0]
+                    for y in self.years:
+                        sim_block[str(y)] = (1 + self.load_growth) ** (y - _anchor) * base_block
+
+                    hour_duration = [rep_weight[s] for s in (1, 2, 3, 4, 5)]
+                    season_num = 5
+                    s_i_weight = {}
+                    for s in range(1, season_num + 1):
+                        for i in range(168 + 1):
+                            s_i_weight[s, i] = rep_weight[s]
+                    season_time_duration = s_i_weight
+                    dt_info = None
+
                 elif self.block_selection.lower() in ('repr_3days_season', 'repr_3days_season_linked'):
                     sim_block = pd.DataFrame()
                     dt_info = pd.DataFrame()
@@ -2649,6 +2881,10 @@ class ExplanDataHandler():
                             "Invalid selection")
         except Exception as e:
                 print(e)        
+                # Repr_Weeks_Chrono_Linked: do not swallow selection/validation
+                # errors (other blocks keep the print-only behaviour).
+                if self.block_selection.lower() == 'repr_weeks_chrono_linked':
+                    raise
 
         self.load_blocks = sim_block
         self.dt_info = dt_info
@@ -2659,6 +2895,8 @@ class ExplanDataHandler():
 
 
     def construct_regional_load_blocks(self):
+        if self.block_selection.lower() == 'repr_weeks_chrono_linked':
+            raise NotImplementedError('Repr_Weeks_Chrono_Linked is not implemented for regional load growth (regional_load_growth_option).')
 
         load_df = self.load_data[self.index('load')]
         bus_df  = self.load_data[self.index('bus')]
@@ -2878,7 +3116,7 @@ class ExplanDataHandler():
         seasons = [1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 1]
         month_to_season = dict(zip(range(1, 13), seasons))
         df = pd.DataFrame(columns=self.years)
-        if self.block_selection.lower() not in ('repr_weeks', 'repr_weeks_linked'):
+        if self.block_selection.lower() not in ('repr_weeks', 'repr_weeks_linked', 'repr_weeks_chrono_linked'):
             if self.block_selection.lower() == 'Full_year'.lower():
                 df = self.dt_info[str(self.years[0])].dt.month.map(
                     month_to_season)
@@ -2979,7 +3217,7 @@ class ExplanDataHandler():
             df1 = df1.reset_index()
             df1.columns = ['y', 'drop', 'total', 'i', 's']
             df1 = df1.drop('drop', axis=1)
-        if self.block_selection.lower() in ('repr_weeks', 'repr_weeks_linked'):
+        if self.block_selection.lower() in ('repr_weeks', 'repr_weeks_linked', 'repr_weeks_chrono_linked'):
             # for Peak week only
             time, year = np.shape(df)
             time_array = np.concatenate(
@@ -3352,6 +3590,29 @@ class ExplanDataHandler():
             ren_df_selected['y'] = years[0]
             ren_df_selected = ren_df_selected.drop(
                 ['day_of_week', 'hour'], axis=1)
+
+        elif block_selection.lower() == 'repr_weeks_chrono_linked':
+            # Actual hourly profiles on the same dates as the load blocks
+            # (construct_load_blocks: repr_weeks_chrono_dates, s = 1..5), in
+            # chronological order; the hours must equal the load hours exactly.
+            _dates = self.repr_weeks_chrono_dates
+            if not _dates or self.repr_weeks_chrono_dt is None:
+                raise ValueError('Repr_Weeks_Chrono_Linked: construct_load_blocks must run before ren_profile_par_adj')
+            _r = ren_df.copy()
+            _r['_date'] = _r['datetime'].dt.date
+            _parts = []
+            for _s in range(1, 6):
+                _p = _r.loc[_r['_date'].isin(_dates[_s])].sort_values('datetime')
+                if len(_p) != 168:
+                    raise ValueError(f'Repr_Weeks_Chrono_Linked block {_s} has {len(_p)} renewable '
+                                     f'profile hours ({index}.csv); expected 168.')
+                _parts.append(_p)
+            ren_df_selected = pd.concat(_parts, ignore_index=True)
+            if list(pd.DatetimeIndex(ren_df_selected['datetime'])) != list(self.repr_weeks_chrono_dt):
+                raise ValueError(f'Repr_Weeks_Chrono_Linked: {index}.csv hours do not match the load hours')
+            ren_df_selected = ren_df_selected.drop(['datetime', 'year', 'day', '_date'], axis=1, errors='ignore')
+            time_array = np.concatenate([np.arange(0, 168)] * 5)
+            season_array = np.concatenate([np.ones(168) * _s for _s in range(1, 6)])
 
         elif block_selection.lower() in ('repr_3days_season', 'repr_3days_season_linked'):
             # 3 representative days (72 hrs) per season for 4 seasons + 1 peak day (24 hrs) = 312 hrs

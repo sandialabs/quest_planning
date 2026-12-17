@@ -1088,7 +1088,8 @@ class ExplanOptimizer(Optimizer):
         # end-of-year SOC used for the annual balance (cSOCannual).  Season 5
         # (peak day) is an independent block and is not part of the chain.
         # Only declared for LDES storage.
-        if self.data_handler.block_selection.lower() in ('repr_3days_season_linked', 'repr_weeks_linked'):
+        if self.data_handler.block_selection.lower() in ('repr_3days_season_linked', 'repr_weeks_linked',
+                                                         'repr_weeks_chrono_linked'):
             model.S_inter = pm.Set(initialize=[1, 2, 3, 4])
             model.SOC_inter = pm.Var(
                 model.B_G_ldes, model.Y, model.S_inter,
@@ -1308,7 +1309,7 @@ class ExplanOptimizer(Optimizer):
         # model.S_I is the season and time step dynamic block
         s_i = []
         soc_s_i = []
-        if self.data_handler.block_selection.lower() == 'Peak_Week_Season'.lower() or self.data_handler.block_selection.lower() in ('repr_weeks', 'repr_weeks_linked') or self.data_handler.block_selection.lower() == 'Seasonal_blocks'.lower():
+        if self.data_handler.block_selection.lower() == 'Peak_Week_Season'.lower() or self.data_handler.block_selection.lower() in ('repr_weeks', 'repr_weeks_linked', 'repr_weeks_chrono_linked') or self.data_handler.block_selection.lower() == 'Seasonal_blocks'.lower():
             for s in np.arange(1, self.data_handler.S+1):
                 for i in np.arange(0, self.data_handler.M):
                     s_i.append((s, i))
